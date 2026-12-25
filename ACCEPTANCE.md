@@ -24,14 +24,15 @@
 
 | 编号 | 能力 | 验收标准 | 验证方式 | 状态 |
 | --- | --- | --- | --- | --- |
-| C1 | CLI | `inspect` / `raster` / `solve` / `check` / `report` 五个命令可用 | 案例中逐条执行 | ✅ 5/5 |
+| C1 | CLI | `inspect` / `raster` / `solve` / `check` / `report` / `vias` 六个命令可用 | 案例中逐条执行 | ✅ 6/6 |
 | C2 | 3D 报告 | 单文件 HTML，离线可旋转/缩放/切视角/切抬高倍率，含判据表与色标 | 断网双击打开 | ✅ 660KB 单文件（three.js 内联）；分层切片归 v0.5 |
-| C3 | MCP Server | 四个工具可被 Agent 调通并返回结构化结果 | `examples/04-mcp/probe.ts` 回包 + `test/mcp.test.ts` | ✅ 4/4 工具；冒烟测试 4 条全过 |
+| C3 | MCP Server | 五个工具可被 Agent 调通并返回结构化结果 | `examples/04-mcp/probe.ts` 回包 + `test/mcp.test.ts` | ✅ 5/5 工具；冒烟测试 4 条全过 |
 | C4 | CI 门禁 | `check` 未通过时非零退出码（3） | 故意把判据改严跑一次 | ✅ 返回码 3 |
 | C6 | 面外口径 | `lumped` / `series` 两种口径可切，series 必比 lumped 热、且两者能量残差均 < 0.5% | `test/solve.test.ts` + `--axial series` | ✅ 0603 工况 +1.2K、3A 工况 +4.3K |
 | C7 | 过孔 what-if | 给收益**上界**（不假装精确），且对侧无铜时必须判"先铺铜"；三档判据有单测 | `thermolens vias` + `test/via.test.ts` | ✅ 示例板三热点全判 `no-bottom-copper`、可期 0.00K |
 
 | C5 | 处置建议 | 每根载流网络给出 IPC-2221 外层反解所需线宽与处置建议 | `check` / 3D 报告"处置建议"面板 | ✅ 3A@10mil → 需 54mil（10℃）/ 35mil（20℃） |
+| C8 | 演示视频 | 中文旁白、镜头长度由旁白音频决定、画面全部由同一份 HTML 定参渲染 | `pwsh scripts/render-video-narrated.ps1` 一条命令重出 | ✅ 106.4s / 3.4MB / 6 段旁白，`docs/thermolens-demo-narrated.mp4` |
 
 ## D. 性能
 

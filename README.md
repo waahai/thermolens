@@ -36,15 +36,16 @@
 
 而设计时要回答的是**面**：整块板的温度怎么分布、热点落在哪、热往哪个方向走、铜皮还有没有载流余量。全板温度场过去只有 Ansys Icepak、Cadence Celsius 这类重型 3D 工具能做——装不上、学不起，也读不了 `.eprj3`。
 
-## 现在能做什么（v0.8）
+## 现在能做什么（v1.1）
 
 ```bash
 npm install
 npx tsx src/cli.ts inspect <工程目录 | .epcb2> [--json]       # 层栈与铜面积
 npx tsx src/cli.ts raster  <工程目录 | .epcb2> [--grid 0.2]   # 栅格化并对账
-npx tsx src/cli.ts solve   <工程目录 | .epcb2> --scenario <工况.json> --grid 0.2 [--out field.json]
+npx tsx src/cli.ts solve   <工程目录 | .epcb2> --scenario <工况.json> --grid 0.2 [--out field.json] [--axial lumped|series]
 npx tsx src/cli.ts check   <工程目录 | .epcb2> --scenario <工况.json> --grid 0.2
 npx tsx src/cli.ts report  <工程目录 | .epcb2> --scenario <工况.json> --grid 0.2 [--out out/report.html]
+npx tsx src/cli.ts vias    <工程目录 | .epcb2> --scenario <工况.json> --count 4 --drill 0.3
 npx tsx src/mcp/server.ts                                     # MCP server（stdio），给 Agent 用
 ```
 
@@ -132,11 +133,13 @@ PASS  热点判定    第一位热点是局部极大             196.44℃ @ (0.
 
 同一块板换一份工况就是另一个故事：`examples/02-trace-current` 里 3A 走线烧到 200℃，`examples/03-real-board` 里两颗 0603 只到 98.9℃。**工况是文件，不是参数面板**——改一个数字，重算一遍，报告自动跟着变。
 
-演示视频（16 秒，无声）：[docs/thermolens-demo.mp4](docs/thermolens-demo.mp4)。它不是录屏——每一帧都是同一份 HTML 在确定参数（`?ui=0&theta=..&phi=..&ex=..`）下渲染的，片子里那张自检表贴的是 `thermolens check` 的真实 stdout，跑一条命令就能重出一版：
+演示视频（100 秒，中文旁白）：[docs/thermolens-demo-narrated.mp4](docs/thermolens-demo-narrated.mp4)。它不是录屏——每一帧都是同一份 HTML 在确定参数（`?ui=0&theta=..&phi=..&ex=..`）下渲染的，片子里那张自检表贴的是 `thermolens check` 的真实 stdout。镜头的长度由旁白音频决定，改一句台词重跑，片长自动跟着变：
 
 ```bash
-pwsh scripts/render-video.ps1     # 逐帧渲染 → ffmpeg 拼接
+pwsh scripts/render-video-narrated.ps1    # 旁白定长 → 逐帧渲染 → 分段拼接 → 混流
 ```
+
+另有一版 16 秒静音快剪 [docs/thermolens-demo.mp4](docs/thermolens-demo.mp4)（`pwsh scripts/render-video.ps1`），适合嵌在文档里看个大概。六段旁白逐字稿在 [docs/narration.md](docs/narration.md)。
 
 ## 面外那一层：集总还是串联（v0.5）
 
