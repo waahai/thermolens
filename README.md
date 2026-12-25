@@ -36,7 +36,7 @@
 
 而设计时要回答的是**面**：整块板的温度怎么分布、热点落在哪、热往哪个方向走、铜皮还有没有载流余量。全板温度场过去只有 Ansys Icepak、Cadence Celsius 这类重型 3D 工具能做——装不上、学不起，也读不了 `.eprj3`。
 
-## 现在能做什么（v0.6）
+## 现在能做什么（v0.8）
 
 ```bash
 npm install
@@ -45,6 +45,7 @@ npx tsx src/cli.ts raster  <工程目录 | .epcb2> [--grid 0.2]   # 栅格化并
 npx tsx src/cli.ts solve   <工程目录 | .epcb2> --scenario <工况.json> --grid 0.2 [--out field.json]
 npx tsx src/cli.ts check   <工程目录 | .epcb2> --scenario <工况.json> --grid 0.2
 npx tsx src/cli.ts report  <工程目录 | .epcb2> --scenario <工况.json> --grid 0.2 [--out out/report.html]
+npx tsx src/mcp/server.ts                                     # MCP server（stdio），给 Agent 用
 ```
 
 `inspect` 解析工程并打印层栈与每层铜面积，例如官方示例板：
@@ -137,6 +138,50 @@ PASS  热点判定    第一位热点是局部极大             196.44℃ @ (0.
 pwsh scripts/render-video.ps1     # 逐帧渲染 → ffmpeg 拼接
 ```
 
+## 给 Agent 用：MCP Server
+
+CLI 是给人敲的，MCP 是给 Agent 调的。`src/mcp/server.ts` 是一个 **stdio 上的 JSON-RPC 2.0 服务**，手写 60 行传输层，不拉 SDK——`git clone` 后 `npm install` 就能连。四个工具按"拿到板 → 算热 → 说清烫在哪 → 出报告"排：
+
+| 工具 | 输入 | 返回 |
+| --- | --- | --- |
+| `inspect_project` | `projectPath` | 层栈、每层铜面积、器件与网络清单、解析告警 |
+| `solve_thermal` | `projectPath` + `gridMm` / `ambientC` / `hTop` / `hBot` / `parts` / `traces` | 最高/均/最低温、能量账、热点表（含最近器件与网络）、IPC-2221 处置建议 |
+| `explain_hotspots` | 同上 + `topN` | **人话**：第几热、多少度、在哪条网络旁、改到多少 mil |
+| `make_report` | 同上 + `outPath` | 单文件 3D 报告的路径与体积 |
+
+怎么接（Claude Code / Cursor 一类支持 `.mcp.json` 的客户端，仓库根已带一份）：
+
+```json
+{
+  "mcpServers": {
+    "thermolens": {
+      "command": "npx",
+      "args": ["tsx", "src/mcp/server.ts"]
+    }
+  }
+}
+```
+
+接上之后，一句话就能走完整条链（这是 `explain_hotspots` 的真实回包）：
+
+```
+这块板在环境 25℃ 下，总发热 0.664W，最高 196.4℃、均温 139.7℃（71×85 格 @ 0.2mm）。
+第 1 热：196.4℃（比环境高 171.4K），在 GND 网络走线旁，坐标 (0.3, -10.7)mm，是局部极大。
+第 2 热：195.9℃（比环境高 170.9K），在 GND 网络走线旁，坐标 (0.3, -9.9)mm。
+处置建议：
+· VCC 3A、10mil：需 54mil（放宽到 20℃ 也要 35mil），现 10mil；可选：加宽 / 换 2oz 铜 / 双面并联 / 沿该网络铺铜
+· GND 3A、10mil：需 54mil（放宽到 20℃ 也要 35mil），现 10mil；可选：加宽 / 换 2oz 铜 / 双面并联 / 沿该网络铺铜
+口径：2D 面场解 + 厚度方向串联热阻，0.2mm 网格；能量残差 0.0000%。
+```
+
+两个刻意的设计：**每个工具都同时返回 `content[].text`（给模型念）和 `structuredContent`（给程序算）**，不要让模型去正则解析自己的输出；最后一行永远带口径与能量残差，模型再怎么"讲故事"也改不动这个数。
+
+冒烟测试直接起子进程喂 JSON-RPC，四条全过：
+
+```bash
+npx tsx --test test/mcp.test.ts    # initialize/tools/list + 三个工具的真实回包断言
+```
+
 ## 三个可运行案例
 
 | 案例 | 干什么 | 一条命令 |
@@ -144,6 +189,7 @@ pwsh scripts/render-video.ps1     # 逐帧渲染 → ffmpeg 拼接
 | `examples/01-bar-1d` | 一维散热棒对闭式解，出二阶收敛表（实测收敛阶 2.00） | `npx tsx examples/01-bar-1d/verify.ts` |
 | `examples/02-trace-current` | 载流工况：3A 走线的 `I²R` 与手算对账、热点落在哪条网络上 | `npx tsx src/cli.ts check examples/03-real-board --scenario examples/02-trace-current/scenario.json --grid 0.2` |
 | `examples/03-real-board` | 官方 KiCad→EasyEDA 示例板，两颗 0603 发热，出 3D 报告 | `npx tsx src/cli.ts report examples/03-real-board --scenario examples/03-real-board/scenario.json --grid 0.2` |
+| `examples/04-mcp` | MCP 探针：四条 JSON-RPC 喂给 server，打印真实回包 | `npx tsx examples/04-mcp/probe.ts` |
 
 案例 02 借用案例 03 的板子，只换一份工况 JSON——这正好说明"板是输入、工况是变量"。
 
@@ -157,8 +203,9 @@ pwsh scripts/render-video.ps1     # 逐帧渲染 → ffmpeg 拼接
 | v0.4 | 焊盘按器件位姿入栅格、焦耳热源、`check` 自检、热点标网络名、IPC-2221 处置建议 | ✅ |
 | v0.5 | 2.5D 层剖面（该不该加散热过孔） | 🚧 |
 | v0.6 | 离线 3D 报告（单文件 HTML） | ✅ |
-| v0.7 | 演示视频（同一份 HTML 逐帧渲染 + ffmpeg） | 🚧 |
-| v0.8 | MCP Server（`inspect_project` / `solve_thermal` / `explain_hotspots`）+ Agent Skill | ⬜ |
+| v0.7 | 演示视频（同一份 HTML 逐帧渲染 + ffmpeg） | ✅ |
+| v0.8 | MCP Server（`inspect_project` / `solve_thermal` / `explain_hotspots` / `make_report`） | ✅ |
+| v0.9 | Agent Skill（把"先 inspect 对账、再 solve、最后 explain"的用法写成技能，随仓库发） | ⬜ |
 
 目标验收标准见 [ACCEPTANCE.md](./ACCEPTANCE.md)。
 
@@ -201,8 +248,12 @@ src/model/build.ts     栅格 → 等效导热 + 体热源 + 焦耳热 + 定温
 src/model/solve.ts     求解 → 热点（标最近器件与网络）
 src/model/field.ts     field.json（定小数位，逐字节可复现）
 src/report/check.ts    一条命令七项自检
+src/report/advise.ts   IPC-2221 载流处置建议
 src/report/html.ts     单文件离线 3D 热 CT
+src/mcp/server.ts      MCP server（stdio JSON-RPC，四个工具）
 src/cli.ts             命令行入口
+test/                  解析解对账、能量账、复现性、MCP 冒烟（11 条）
+.mcp.json              给 Claude Code / Cursor 的接入样例
 vendor/three.min.js    three.js 0.147（MIT）离线副本，构建时内联
 examples/              三个可运行案例
 docs/                  README 配图
