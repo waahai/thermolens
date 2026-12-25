@@ -23,7 +23,16 @@ export interface FieldFile {
     traceJouleW: number;
   };
   balance: { sourceW: number; surfaceW: number; dirichletW: number; residualW: number; relativeResidual: number };
-  sources: { ref: string; powerW: number; cells: number; areaMm2: number; matched: boolean }[];
+  /** 热源落点：xMm/yMm 是器件中心在板坐标中的位置，报告拿它摆器件体块 */
+  sources: {
+    ref: string;
+    powerW: number;
+    cells: number;
+    areaMm2: number;
+    xMm: number;
+    yMm: number;
+    matched: boolean;
+  }[];
   hotspots: {
     rank: number;
     tempC: number;
@@ -81,7 +90,9 @@ export function buildFieldFile(r: SolveResult, sc: Scenario): FieldFile {
       ref: s.ref,
       powerW: s.powerW,
       cells: s.cells,
-      areaMm2: s.areaMm2,
+      areaMm2: round(s.areaMm2, 3),
+      xMm: round(s.xMm, 3),
+      yMm: round(s.yMm, 3),
       matched: s.matched,
     })),
     hotspots: r.hotspots.map((h) => ({
