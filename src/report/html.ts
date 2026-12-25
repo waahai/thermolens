@@ -162,7 +162,7 @@ export function buildReportHtml(field: FieldFile, meta: ReportMeta = {}): string
   <div style="font-size:12px;color:#9aa4b5">温度色标</div>
   <div class="bar"></div>
   <div class="ticks"><span>${tMin.toFixed(1)}℃</span><span>${((tMin + tMax) / 2).toFixed(1)}℃</span><span>${tMax.toFixed(1)}℃</span></div>
-  <div class="note">颜色逐格取自求解器输出，板身、器件、丝印是工程文件里的几何。<b style="color:#9aa4b5">叠加热场</b>把热膜半透压在实物渲染上；<b style="color:#9aa4b5">纯场</b>只留数据，起伏仅把温差放大成薄浮雕（平面 / 1× / 3×），不参与计算。</div>
+  <div class="note">颜色逐格取自求解器输出，板身、器件、丝印是工程文件里的几何。<b style="color:#9aa4b5">热面贴在板上固体（板 + 器件）的外壳上</b>：器件有多高，热面就爬多高，器件包在热场里，不是贴在热场外面。器件顶面显示的是它焊盘下方的板面温度——结温要看右下表的 Tj（RθJA 口径）。<b style="color:#9aa4b5">纯场</b>只留数据，起伏仅把温差放大成薄浮雕（平面 / 1× / 3×），不参与计算。</div>
 </div>
 
 <div class="panel" id="hot">
@@ -329,6 +329,70 @@ const D = ${JSON.stringify(payload)};
   // 温度 → 高度：叠加热场/实物模式贴平（yEps），纯场模式才把温差放大成浮雕
   function edgeY(t) { return flatMode ? yEps : yEps + reliefK * reliefMax * norm(t); }
 
+  // ---- 固体高度场：热面不只贴板面，还要爬上器件顶面。
+  //      热量是"包着整块组件"的，热面就该是这堆固体（板 + 器件）的外壳；
+  //      否则器物件会像贴在热场外面。这里逐格记下覆盖该格的最高器件高度。
+  const solidH = new Float32Array(nx * ny);
+  function buildSolidH() {
+    solidH.fill(0);
+    for (const p of (D.parts || [])) {
+      if (!isFinite(p.xMm) || !isFinite(p.yMm)) continue;
+      // 壳体要比器件本身高出一线、宽出半格：否则器件顶面/侧面和热面正好共面，会打架出花纹
+      const hh = (p.heightMm || 0) + Math.max(0.04, step * 0.35);
+      if (!(p.heightMm > 0)) continue;
+      const hw = Math.max(p.wMm || 0, step) / 2 + step * 0.25;
+      const hd = Math.max(p.hMm || 0, step) / 2 + step * 0.25;
+      const ang = -(Number(p.angle) || 0) * Math.PI / 180;
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      const ix0 = Math.max(0, Math.floor((p.xMm - hw - hd - grid.originXmm) / step) - 1);
+      const ix1 = Math.min(nx - 1, Math.ceil((p.xMm + hw + hd - grid.originXmm) / step) + 1);
+      const iy0 = Math.max(0, Math.floor((p.yMm - hw - hd - grid.originYmm) / step) - 1);
+      const iy1 = Math.min(ny - 1, Math.ceil((p.yMm + hw + hd - grid.originYmm) / step) + 1);
+      for (let iy = iy0; iy <= iy1; iy++) {
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const dx = grid.originXmm + (ix + 0.5) * step - p.xMm - (p.oxMm || 0);
+          const dy = grid.originYmm + (iy + 0.5) * step - p.yMm - (p.ozMm || 0);
+          const lx = dx * ca - dy * sa, lz = dx * sa + dy * ca;
+          if (Math.abs(lx) <= hw && Math.abs(lz) <= hd) {
+            const k = iy * nx + ix;
+            if (solidH[k] < hh) solidH[k] = hh;
+          }
+        }
+      }
+    }
+  }
+  buildSolidH();
+  // 把高度场轻度模糊两遍：热面就从"每个器件一个方盒子"变成沿着器件拱起来的连续外壳，
+  // 同时也把器件顶面/侧面与热面共面导致的打架彻底躲开。
+  (function smoothSolidH() {
+    const raw = solidH.slice();
+    const tmp = new Float32Array(nx * ny);
+    const pass = () => {
+      for (let iy = 0; iy < ny; iy++) {
+        for (let ix = 0; ix < nx; ix++) {
+          let s = 0, wsum = 0;
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              const jx = ix + dx, jy = iy + dy;
+              if (jx < 0 || jx >= nx || jy < 0 || jy >= ny) continue;
+              const wgt = dx === 0 && dy === 0 ? 4 : (dx === 0 || dy === 0 ? 2 : 1);
+              s += solidH[jy * nx + jx] * wgt; wsum += wgt;
+            }
+          }
+          tmp[iy * nx + ix] = s / wsum;
+        }
+      }
+      solidH.set(tmp);
+    };
+    for (let i = 0; i < 5; i++) pass();
+    // 模糊会把器件边沿压到器件顶面以下，器件就会"穿壳"露出薄边；
+    // 所以模糊后再与原高度取大——器件顶上保持平台，肩膀在外圈变圆。
+    for (let i = 0; i < solidH.length; i++) if (solidH[i] < raw[i]) solidH[i] = raw[i];
+  })();
+  function solidAt(gx, gy) {
+    return (gx >= 0 && gx < nx && gy >= 0 && gy < ny) ? solidH[gy * nx + gx] : 0;
+  }
+
   // ---- 板身：圆角矩形按真实板厚挤出，顶面就是 y=0
   function boardGeometry() {
     const r = Math.min(w, h) * 0.022;
@@ -457,6 +521,8 @@ const D = ${JSON.stringify(payload)};
     m.envMapIntensity = envI === undefined ? 0.5 : envI; // 器件不抢镜：反射压低，免得金属壳过曝成白块
     return m;
   };
+  const tinted = [];   // 每帧重建的"吃温度色"材质，重建前统一 dispose
+  let tintK = 0;       // 0=不染色（实物/纯场），>0=按温度给器件上色（叠加热场）
   const MAT = {
     mold: M(0x2b2f36, 0.54),        // 黑塑封 IC
     ceramic: M(0xa9855c, 0.74),     // 瓷介电容体
@@ -619,6 +685,8 @@ const D = ${JSON.stringify(payload)};
 
   function buildParts() {
     disposeGroup(parts);
+    for (const m of tinted) m.dispose();
+    tinted.length = 0;
     const list = (D.parts && D.parts.length)
       ? D.parts
       : sources.map((s) => ({
@@ -648,6 +716,26 @@ const D = ${JSON.stringify(payload)};
       g.add(inner);
 
       (DRAW[p.kind] || drawChip)(inner, span, rowLen, hgt, p);
+
+      // 热场是"包在固体表面上"的：器件自己的皮肤也要吃温度色，
+      // 否则热膜只铺在板面，器件就像贴在热场外面。这里按该器件脚下的板面温度给它上色。
+      if (tintK > 0) {
+        const kk = (gx >= 0 && gx < nx && gy >= 0 && gy < ny) ? gy * nx + gx : -1;
+        if (kk >= 0) {
+          const tint = colorAt(tempC[kk]);
+          inner.traverse((o) => {
+            if (!o.isMesh) return;
+            const base = o.material;
+            if (!base || !base.color) return;
+            const m = base.clone();
+            // 温度色按比例混进器件自身的材质色：色相跟图例走，明暗和金属对比还留在器件自己身上
+            const lit = tint.clone().multiplyScalar(0.86);
+            m.color = base.color.clone().lerp(lit, tintK);
+            tinted.push(m);
+            o.material = m;
+          });
+        }
+      }
 
       // 丝印外框：小器件才画，大件周围一圈线会像围栏
       if (span < 6) {
@@ -703,24 +791,18 @@ const D = ${JSON.stringify(payload)};
         new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, side: THREE.DoubleSide })
       );
       // 热点正好压在某颗器件上时，把环抬到那颗器件的顶面——不然环会被器件挡住看不见
-      let ry = y0;
-      for (const pp of (D.parts || [])) {
-        const halfW = Math.max(pp.wMm, pp.hMm) / 2, halfD = Math.min(pp.wMm, pp.hMm) / 2;
-        if (Math.abs(hp.xMm - pp.xMm) <= halfW + u * 0.4 && Math.abs(hp.yMm - pp.yMm) <= halfD + u * 0.4) {
-          ry = Math.max(ry, y0 + (pp.heightMm || 0));
-        }
-      }
+      const ry = mode === 'ct' ? y0 : y0 + solidAt(gx, gy);
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(cx, ry + 0.004, cz);
       ring.renderOrder = 4;
       pins.add(ring);
       const geom = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(cx, y0, cz),
-        new THREE.Vector3(cx, y0 + u * (2.0 + hp.rank * 0.7), cz),
+        new THREE.Vector3(cx, ry, cz),
+        new THREE.Vector3(cx, ry + u * (2.0 + hp.rank * 0.7), cz),
       ]);
       pins.add(new THREE.Line(geom, new THREE.LineBasicMaterial({ color: 0xffb27a, transparent: true, opacity: 0.9 })));
       const sp = labelSprite(hp.tempC.toFixed(1) + '℃', '#' + hp.rank + ' ' + (hp.nearNet ? hp.nearNet + ' 走线' : (hp.nearPart || '')));
-      sp.position.set(cx, y0 + u * (3.0 + hp.rank * 0.7), cz);
+      sp.position.set(cx, ry + u * (3.0 + hp.rank * 0.7), cz);
       pins.add(sp);
     }
   }
@@ -751,6 +833,12 @@ const D = ${JSON.stringify(payload)};
     flatMode = m !== 'ct';
     heat.material = m === 'ct' ? matCT : matVeil;
     heat.visible = m !== 'solid';
+    // 叠加热场：器件自己也吃温度色（热场是包在固体表面上的，不是只铺板面）；
+    // 纯场：只留温度数据，器件收起来，热面就是唯一实体。
+    // 叠加热场：器件自己也吃温度色（热场是包在固体表面上的，不是只铺板面）；
+    // 纯场：只留温度数据，器件收起来，热面就是唯一实体。
+    tintK = m === 'overlay' ? 0.62 : 0;
+    parts.visible = m !== 'ct';
     document.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === m)));
     row.classList.toggle('on', m === 'overlay');
     document.querySelectorAll('[data-ex]').forEach((b) => { b.disabled = flatMode; });
