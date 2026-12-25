@@ -1,9 +1,11 @@
 /**
- * 3D 报告：把一次求解的 field.json 渲染成一张可以转的「热 CT」。
+ * 3D 报告：把一次求解的 field.json 渲染成一块"能上手转的 PCB"。
  *
- * 一处刻意的设计：3D 只做**显影**，不做求解。
- * 温度场的每个数字都来自 2D 面场求解器，这里做的只是把它沿厚度方向
- * 立起来、上色、打光。所以报告里写着"像素来自求解器，不是模型画的"。
+ * 两处刻意的设计：
+ * 1. 3D 只做**显影**，不做求解。温度场的每个数字都来自 2D 面场求解器，
+ *    这里做的只是把它画在板面上、配一层薄薄的起伏、打光。
+ * 2. 画的是**真板形**：圆角矩形板身、真实板厚、铺铜走线层、器件体块、热点环。
+ *    起伏高度只是温度的可视放大（平面 / 1× / 3×），默认很薄——板子先得像块板。
  *
  * 输出是单个自包含 HTML：three.js 直接内联，断网也能打开、能录屏。
  */
@@ -70,7 +72,7 @@ export function buildReportHtml(field: FieldFile, meta: ReportMeta = {}): string
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #07080c; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #06070a; }
   body { font: 13px/1.55 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; color: #e8ecf3; }
   #app { position: fixed; inset: 0; }
   canvas { display: block; }
@@ -142,7 +144,7 @@ export function buildReportHtml(field: FieldFile, meta: ReportMeta = {}): string
   <div style="font-size:12px;color:#9aa4b5">温度色标</div>
   <div class="bar"></div>
   <div class="ticks"><span>${tMin.toFixed(1)}℃</span><span>${((tMin + tMax) / 2).toFixed(1)}℃</span><span>${tMax.toFixed(1)}℃</span></div>
-  <div class="note">高度同样按温度抬升（可切换倍率），像素全部来自求解器输出，不是模型生成。</div>
+  <div class="note">板面颜色即温度，取自求解器输出的每个网格。立体起伏只是把温差放大成可见的薄浮雕（平面 / 1× / 3×），不参与计算。</div>
 </div>
 
 <div class="panel" id="hot">
@@ -171,10 +173,10 @@ export function buildReportHtml(field: FieldFile, meta: ReportMeta = {}): string
     <button data-view="side">侧视</button>
   </div>
   <div class="row">
+    <button data-ex="0">平面</button>
     <button data-ex="1" aria-pressed="true">1×</button>
-    <button data-ex="2">2×</button>
-    <button data-ex="4">4×</button>
-    <button id="btn-copper" aria-pressed="true">铺铜</button>
+    <button data-ex="3">3×</button>
+    <button id="btn-copper">走线层</button>
     <button id="btn-spin" aria-pressed="false">自转</button>
   </div>
 </div>
@@ -185,15 +187,14 @@ export function buildReportHtml(field: FieldFile, meta: ReportMeta = {}): string
 <script>
 const D = ${JSON.stringify(payload)};
 (function () {
-  const { grid, tempC, copperTop, scale, board } = D;
+  const { grid, tempC, copperTop, scale, board, sources } = D;
   const nx = grid.nx, ny = grid.ny, step = grid.stepMm;
   const w = nx * step, h = ny * step;
   const range = Math.max(0.01, scale.max - scale.min);
-  const maxRise = Math.max(0.01, scale.max - D.scenario.ambientC);
   const diag = Math.hypot(w, h);
-  const u = Math.max(w, h) / 55; // 标注尺度按板子大小定，不能按格宽定（换网格会把标签缩没）
-  const baseEx = 0.42 * diag / maxRise; // mm 抬升 / ℃
-  let ex = baseEx;
+  const u = Math.max(w, h) / 55;          // 标注尺度：按板子大小定，换网格不会把标签缩没
+  const reliefMax = Math.min(w, h) * 0.055; // 1× 起伏上限 ≈ 板宽的 5.5%，很薄，板还是板
+  let reliefK = 1;
 
   const app = document.getElementById('app');
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
@@ -203,19 +204,19 @@ const D = ${JSON.stringify(payload)};
   app.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x07080c);
+  scene.background = new THREE.Color(0x06070a);
 
-  const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.5, diag * 40);
-  const target = new THREE.Vector3(0, diag * 0.13, 0);
-  const view = { radius: diag * 1.46, theta: Math.PI * 0.25, phi: Math.PI * 0.34 };
+  const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.05, diag * 40);
+  const target = new THREE.Vector3(0, 0.1, 0);
+  const view = { radius: diag * 1.24, theta: Math.PI * 0.26, phi: Math.PI * 0.36 };
 
-  scene.add(new THREE.HemisphereLight(0xdfe9ff, 0x0a0c12, 0.5));
-  const key = new THREE.DirectionalLight(0xffffff, 0.85);
-  key.position.set(diag, diag * 1.8, diag * 0.8);
+  scene.add(new THREE.HemisphereLight(0xdfe9ff, 0x090b11, 0.55));
+  const key = new THREE.DirectionalLight(0xffffff, 0.95);
+  key.position.set(diag * 0.9, diag * 1.6, diag * 0.7);
   scene.add(key);
-  const fill = new THREE.DirectionalLight(0x9fd0ff, 0.18);
-  fill.position.set(-diag, diag * 0.6, -diag);
-  scene.add(fill);
+  const rim = new THREE.DirectionalLight(0x8fb6ff, 0.25);
+  rim.position.set(-diag, diag * 0.5, -diag * 0.8);
+  scene.add(rim);
 
   // ---- 调色
   const stops = D.stops.map(([p, hex]) => [p, new THREE.Color(hex)]);
@@ -227,80 +228,95 @@ const D = ${JSON.stringify(payload)};
     const k = p1 === p0 ? 0 : (f - p0) / (p1 - p0);
     return c0.clone().lerp(c1, k);
   }
+  // 温度 → 起伏高度（mm）。yEps：把热面抬离板面一根头发丝，否则低温区与板顶共面会 z-fighting
+  const yEps = Math.min(w, h) * 0.006;
+  function reliefAt(t) { return yEps + reliefK * reliefMax * Math.min(1, Math.max(0, (t - scale.min) / range)); }
 
-  // ---- 板基（沉金黑绿，仅作空间参照）
-  const slabH = Math.max(board.thicknessMm, 0.6) * 1.2;
-  const slab = new THREE.Mesh(
-    new THREE.BoxGeometry(w, slabH, h),
-    new THREE.MeshStandardMaterial({ color: 0x123a2c, roughness: 0.75, metalness: 0.15 })
-  );
-  slab.position.y = -slabH / 2;
+  // ---- 板身：圆角矩形按真实板厚挤出，顶面就是 y=0
+  const tBoard = Math.max(board.thicknessMm, 0.8);
+  function boardGeometry() {
+    const r = Math.min(w, h) * 0.022;
+    const s = new THREE.Shape();
+    const x0 = -w / 2, z0 = -h / 2, x1 = w / 2, z1 = h / 2;
+    s.moveTo(x0 + r, z0);
+    s.lineTo(x1 - r, z0); s.quadraticCurveTo(x1, z0, x1, z0 + r);
+    s.lineTo(x1, z1 - r); s.quadraticCurveTo(x1, z1, x1 - r, z1);
+    s.lineTo(x0 + r, z1); s.quadraticCurveTo(x0, z1, x0, z1 - r);
+    s.lineTo(x0, z0 + r); s.quadraticCurveTo(x0, z0, x0 + r, z0);
+    const g = new THREE.ExtrudeGeometry(s, {
+      depth: tBoard, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04,
+      bevelSegments: 1, curveSegments: 8,
+    });
+    g.rotateX(Math.PI / 2); // 挤出方向转为 −Y：顶面落在 y=0，shape 的 y 轴直接对应板的 z 轴
+    return g;
+  }
+  const slabGeo = boardGeometry();
+  const slab = new THREE.Mesh(slabGeo, new THREE.MeshStandardMaterial({
+    color: 0x0f3527, roughness: 0.82, metalness: 0.12, flatShading: false,
+  }));
   scene.add(slab);
+  scene.add(new THREE.LineSegments(
+    new THREE.EdgesGeometry(slabGeo, 25),
+    new THREE.LineBasicMaterial({ color: 0x2d6a51, transparent: true, opacity: 0.75 })
+  ));
 
-  const wire = new THREE.LineSegments(
-    new THREE.EdgesGeometry(new THREE.BoxGeometry(w, slabH, h)),
-    new THREE.LineBasicMaterial({ color: 0x2f6b52 })
-  );
-  wire.position.y = -slabH / 2;
-  scene.add(wire);
-
-  // ---- 热面：一张 nx×ny 的平面网格，顶点高度 = 温度
-  const geo = new THREE.PlaneGeometry(w, h, nx - 1, ny - 1);
-  const pos = geo.attributes.position;
-  const colors = new Float32Array(nx * ny * 3);
+  // ---- 热面：板面铺一张 nx×ny 的网格，顶点颜色=温度、顶点高度=温度起伏
+  const heatGeo = new THREE.PlaneGeometry(w, h, nx - 1, ny - 1);
+  const hpos = heatGeo.attributes.position;
+  const hcol = new Float32Array(nx * ny * 3);
   for (let iy = 0; iy < ny; iy++) {
     for (let ix = 0; ix < nx; ix++) {
       const vidx = iy * nx + ix;
-      // PlaneGeometry 的顶点按行从 +h/2 往 -h/2 排；这里改成和 field.json 同一套索引
       const t = tempC[iy * nx + ix];
-      pos.setXYZ(vidx, -w / 2 + (ix + 0.5) * step, (t - scale.min) * ex, -h / 2 + (iy + 0.5) * step);
+      hpos.setXYZ(vidx, -w / 2 + (ix + 0.5) * step, reliefAt(t), -h / 2 + (iy + 0.5) * step);
       const c = colorAt(t);
-      colors[vidx * 3] = c.r; colors[vidx * 3 + 1] = c.g; colors[vidx * 3 + 2] = c.b;
+      hcol[vidx * 3] = c.r; hcol[vidx * 3 + 1] = c.g; hcol[vidx * 3 + 2] = c.b;
     }
   }
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.computeVertexNormals();
-
-  const heat = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({
-    vertexColors: true, side: THREE.DoubleSide, flatShading: false,
+  heatGeo.setAttribute('color', new THREE.BufferAttribute(hcol, 3));
+  heatGeo.computeVertexNormals();
+  const heat = new THREE.Mesh(heatGeo, new THREE.MeshLambertMaterial({
+    vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1,
   }));
   scene.add(heat);
 
-  // ---- 侧面裙边：把热面和基板之间封起来，看起来像一块"被切开"的板
+  // ---- 裙边：起伏与板面之间那一圈侧壁，看起来像"从板里鼓出来"而不是浮着一层皮
   function makeSkirt() {
     const segs = [];
     const edge = (idxFn, n) => {
-      for (let k = 0; k < n - 1; k++) {
-        const a = idxFn(k), b = idxFn(k + 1);
-        const t1 = tempC[a], t2 = tempC[b];
-        segs.push({ a, b, t1, t2 });
-      }
+      for (let k = 0; k < n - 1; k++) segs.push([idxFn(k), idxFn(k + 1)]);
     };
     edge((k) => k, nx);
     edge((k) => (ny - 1) * nx + k, nx);
     edge((k) => k * nx, ny);
     edge((k) => k * nx + nx - 1, ny);
     const verts = [], cols = [];
-    for (const s of segs) {
-      const ax = -w / 2 + (s.a % nx + 0.5) * step, az = -h / 2 + (Math.floor(s.a / nx) + 0.5) * step;
-      const bx = -w / 2 + (s.b % nx + 0.5) * step, bz = -h / 2 + (Math.floor(s.b / nx) + 0.5) * step;
-      const ay = (s.t1 - scale.min) * ex, by = (s.t2 - scale.min) * ex;
-      const c1 = colorAt(s.t1).multiplyScalar(0.55), c2 = colorAt(s.t2).multiplyScalar(0.55);
-      verts.push(ax, ay, az, ax, 0, az, bx, by, bz);
-      cols.push(c1.r, c1.g, c1.b, c1.r * 0.6, c1.g * 0.6, c1.b * 0.6, c2.r, c2.g, c2.b);
-      verts.push(bx, by, bz, ax, 0, az, bx, 0, bz);
-      cols.push(c2.r, c2.g, c2.b, c1.r * 0.6, c1.g * 0.6, c1.b * 0.6, c2.r * 0.6, c2.g * 0.6, c2.b * 0.6);
+    const px = (a) => -w / 2 + ((a % nx) + 0.5) * step;
+    const pz = (a) => -h / 2 + (Math.floor(a / nx) + 0.5) * step;
+    for (const [a, b] of segs) {
+      const ta = tempC[a], tb = tempC[b];
+      const ca = colorAt(ta).multiplyScalar(0.72), cb = colorAt(tb).multiplyScalar(0.72);
+      const ay = reliefAt(ta), by = reliefAt(tb);
+      const p = [
+        [px(a), ay, pz(a)], [px(a), yEps, pz(a)], [px(b), by, pz(b)],
+        [px(b), by, pz(b)], [px(a), yEps, pz(a)], [px(b), yEps, pz(b)],
+      ];
+      const cc = [ca, ca, cb, cb, ca, cb];
+      for (let i = 0; i < 6; i++) {
+        verts.push(p[i][0], p[i][1], p[i][2]);
+        cols.push(cc[i].r, cc[i].g, cc[i].b);
+      }
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(verts.length ? cols : [], 3));
     g.computeVertexNormals();
     return new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
   }
   let skirt = makeSkirt();
   scene.add(skirt);
 
-  // ---- 铺铜底图（可关）：灰度表示该格铜占比
+  // ---- 走线层（可切）：铜按暖金色画，看清"热是顺着铜走的"
   const cuGeo = new THREE.PlaneGeometry(w, h, nx - 1, ny - 1);
   const cuPos = cuGeo.attributes.position;
   const cuCol = new Float32Array(nx * ny * 3);
@@ -308,9 +324,11 @@ const D = ${JSON.stringify(payload)};
     for (let ix = 0; ix < nx; ix++) {
       const vidx = iy * nx + ix;
       const f = Math.min(1, copperTop[iy * nx + ix]);
-      cuPos.setXYZ(vidx, -w / 2 + (ix + 0.5) * step, 0.001, -h / 2 + (iy + 0.5) * step);
-      const g2 = 0.05 + 0.62 * Math.pow(f, 0.6);
-      cuCol[vidx * 3] = g2; cuCol[vidx * 3 + 1] = g2 * 1.02; cuCol[vidx * 3 + 2] = g2 * 0.92;
+      cuPos.setXYZ(vidx, -w / 2 + (ix + 0.5) * step, yEps * 0.55, -h / 2 + (iy + 0.5) * step);
+      const k = Math.pow(f, 0.55);
+      cuCol[vidx * 3] = 0.08 + 0.62 * k;
+      cuCol[vidx * 3 + 1] = 0.055 + 0.40 * k;
+      cuCol[vidx * 3 + 2] = 0.04 + 0.16 * k;
     }
   }
   cuGeo.setAttribute('color', new THREE.BufferAttribute(cuCol, 3));
@@ -318,7 +336,45 @@ const D = ${JSON.stringify(payload)};
   copperPlane.visible = false;
   scene.add(copperPlane);
 
-  // ---- 热点：一根竖针 + 一个温度标签
+  // ---- 器件：按工况里匹配到的器件画成体块（尺寸按焊盘面积估，示意用）
+  const parts = new THREE.Group();
+  scene.add(parts);
+  (function buildParts() {
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x8f959f, roughness: 0.5, metalness: 0.3 });
+    const endMat = new THREE.MeshStandardMaterial({ color: 0x9aa2ad, roughness: 0.6, metalness: 0.4 });
+    const padMat = new THREE.MeshStandardMaterial({ color: 0xc07a3c, roughness: 0.45, metalness: 0.6 });
+    for (const s of sources) {
+      if (!s.matched || !isFinite(s.xMm)) continue;
+      const bw = Math.max(0.7, 2 * Math.sqrt(Math.max(s.areaMm2, 0.2) / Math.PI) * 1.35);
+      const bh = bw * 0.62;
+      const bh2 = 0.55;                      // 体块高度（0603 实高 0.45～0.5mm，示意略放大到 0.55 便于辨认）
+      const cx = s.xMm - grid.originXmm - w / 2;
+      const cz = s.yMm - grid.originYmm - h / 2;
+      const gx = Math.round((s.xMm - grid.originXmm) / step - 0.5);
+      const gy = Math.round((s.yMm - grid.originYmm) / step - 0.5);
+      const y0 = (gx >= 0 && gx < nx && gy >= 0 && gy < ny) ? reliefAt(tempC[gy * nx + gx]) : 0;
+      const bodyGeo = new THREE.BoxGeometry(bw, bh2, bh);
+      const body = new THREE.Mesh(bodyGeo, bodyMat);
+      body.position.set(cx, y0 + bh2 / 2 + 0.01, cz);
+      parts.add(body);
+      const outline = new THREE.LineSegments(
+        new THREE.EdgesGeometry(bodyGeo),
+        new THREE.LineBasicMaterial({ color: 0x2a2f38, transparent: true, opacity: 0.9 })
+      );
+      outline.position.copy(body.position);
+      parts.add(outline);
+      for (const sx of [-1, 1]) {
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.16, bh2 * 0.9, bh * 0.94), endMat);
+        cap.position.set(cx + sx * bw * 0.42, y0 + bh2 / 2 + 0.012, cz);
+        parts.add(cap);
+        const pad = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.26, 0.02, bh * 0.9), padMat);
+        pad.position.set(cx + sx * bw * 0.44, y0 - yEps + 0.006, cz);
+        parts.add(pad);
+      }
+    }
+  })();
+
+  // ---- 热点：板面上的环 + 引到标签的细杆
   function labelSprite(text, sub) {
     const c = document.createElement('canvas');
     c.width = 256; c.height = 96;
@@ -334,7 +390,7 @@ const D = ${JSON.stringify(payload)};
     const tex = new THREE.CanvasTexture(c);
     tex.anisotropy = 4;
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
-    sp.scale.set(u * 9, u * 3.4, 1);
+    sp.scale.set(u * 10, u * 3.75, 1);
     return sp;
   }
 
@@ -342,28 +398,31 @@ const D = ${JSON.stringify(payload)};
   scene.add(pins);
   function buildPins() {
     while (pins.children.length) pins.remove(pins.children[0]);
-    // 只标"互不相邻"的前几名：两个 0603 相隔 0.8mm，逐条标会糊成一团
     const picked = [];
     for (const hp of D.hotspots) {
       if (picked.length >= 3) break;
       if (picked.every((q) => Math.hypot(q.xMm - hp.xMm, q.yMm - hp.yMm) > u * 12)) picked.push(hp);
     }
-    const top = picked;
-    const mat = new THREE.LineBasicMaterial({ color: 0xffb27a, transparent: true, opacity: 0.85 });
-    for (const hp of top) {
-      // field.json 里热点坐标是板坐标(mm)；换算到网格下标：下标 = (坐标 - 原点)/格宽 - 0.5
+    for (const hp of picked) {
       const gx = Math.round((hp.xMm - grid.originXmm) / step - 0.5);
       const gy = Math.round((hp.yMm - grid.originYmm) / step - 0.5);
       const cx = -w / 2 + (gx + 0.5) * step;
       const cz = -h / 2 + (gy + 0.5) * step;
-      const yTop = (hp.tempC - scale.min) * ex;
+      const y0 = reliefAt(hp.tempC);
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(u * 1.05, u * 1.55, 40),
+        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthTest: false })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(cx, y0 + 0.004, cz);
+      pins.add(ring);
       const geom = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(cx, yTop, cz),
-        new THREE.Vector3(cx, yTop + u * (1.2 + hp.rank * 0.6), cz),
+        new THREE.Vector3(cx, y0, cz),
+        new THREE.Vector3(cx, y0 + u * (2.0 + hp.rank * 0.7), cz),
       ]);
-      pins.add(new THREE.Line(geom, mat));
+      pins.add(new THREE.Line(geom, new THREE.LineBasicMaterial({ color: 0xffb27a, transparent: true, opacity: 0.9 })));
       const sp = labelSprite(hp.tempC.toFixed(1) + '℃', '#' + hp.rank + ' ' + (hp.nearNet ? hp.nearNet + ' 走线' : (hp.nearPart || '')));
-      sp.position.set(cx, yTop + u * (2.2 + hp.rank * 0.6), cz);
+      sp.position.set(cx, y0 + u * (3.0 + hp.rank * 0.7), cz);
       pins.add(sp);
     }
   }
@@ -399,7 +458,7 @@ const D = ${JSON.stringify(payload)};
     applyCamera();
   }, { passive: false });
   dom.addEventListener('dblclick', () => {
-    view.theta = Math.PI * 0.25; view.phi = Math.PI * 0.34; view.radius = diag * 1.46; applyCamera();
+    view.theta = Math.PI * 0.26; view.phi = Math.PI * 0.36; view.radius = diag * 1.32; applyCamera();
   });
 
   document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => {
@@ -407,24 +466,24 @@ const D = ${JSON.stringify(payload)};
     b.setAttribute('aria-pressed', 'true');
     const v = b.dataset.view;
     if (v === 'top') { view.phi = 0.03; view.theta = Math.PI * 0.5; }
-    if (v === 'iso') { view.phi = Math.PI * 0.32; view.theta = Math.PI * 0.25; }
-    if (v === 'side') { view.phi = Math.PI * 0.42; view.theta = Math.PI * 0.02; }
+    if (v === 'iso') { view.phi = Math.PI * 0.34; view.theta = Math.PI * 0.26; }
+    if (v === 'side') { view.phi = Math.PI * 0.46; view.theta = Math.PI * 0.02; }
     applyCamera();
   }));
 
-  // 倍率：改高度属性，几何和颜色不动
+  // 起伏倍率：只改顶点高度，颜色与温度数据不动
   function applyEx(k) {
-    ex = baseEx * k;
+    reliefK = k;
     for (let iy = 0; iy < ny; iy++) {
       for (let ix = 0; ix < nx; ix++) {
-        const vidx = iy * nx + ix;
-        pos.setY(vidx, (tempC[iy * nx + ix] - scale.min) * ex);
+        hpos.setY(iy * nx + ix, reliefAt(tempC[iy * nx + ix]));
       }
     }
-    pos.needsUpdate = true;
-    geo.computeVertexNormals();
+    hpos.needsUpdate = true;
+    heatGeo.computeVertexNormals();
     scene.remove(skirt);
     skirt = makeSkirt();
+    skirt.visible = k > 0;
     scene.add(skirt);
     buildPins();
   }
@@ -434,11 +493,15 @@ const D = ${JSON.stringify(payload)};
     applyEx(Number(b.dataset.ex));
   }));
 
+  // 走线层：不是叠在图上看，而是两种"底片"切换
+  function setCopper(on) {
+    copperPlane.visible = on;
+    heat.visible = !on;
+    if (skirt) skirt.visible = !on && reliefK > 0;
+    btnCopper.setAttribute('aria-pressed', String(on));
+  }
   const btnCopper = document.getElementById('btn-copper');
-  btnCopper.addEventListener('click', () => {
-    copperPlane.visible = !copperPlane.visible;
-    btnCopper.setAttribute('aria-pressed', String(copperPlane.visible));
-  });
+  btnCopper.addEventListener('click', () => setCopper(!copperPlane.visible));
   const btnSpin = document.getElementById('btn-spin');
   btnSpin.addEventListener('click', () => {
     spin = !spin;
@@ -451,7 +514,7 @@ const D = ${JSON.stringify(payload)};
     renderer.setSize(innerWidth, innerHeight);
   });
 
-  // ---- 渲染参数（录视频用）：?ui=0&theta=45&phi=58&ex=2&cap=文字
+  // ---- 渲染参数（录视频用）：?ui=0&theta=45&phi=64&ex=1&cap=文字&copper=1
   //      同一份 HTML、同一组参数 → 同一帧，逐帧截出来再拿 ffmpeg 拼，视频就不用手剪。
   const Q = new URLSearchParams(location.search);
   if (Q.get('ui') === '0') {
@@ -460,8 +523,12 @@ const D = ${JSON.stringify(payload)};
   if (Q.get('theta')) view.theta = (Number(Q.get('theta')) * Math.PI) / 180;
   if (Q.get('phi')) view.phi = (Number(Q.get('phi')) * Math.PI) / 180;
   if (Q.get('r')) view.radius = diag * Number(Q.get('r'));
-  if (Q.get('ex')) applyEx(Number(Q.get('ex')));
-  if (Q.get('copper') === '1') { copperPlane.visible = true; btnCopper.setAttribute('aria-pressed', 'true'); }
+  if (Q.get('ex') != null && Q.get('ex') !== '') {
+    const k = Number(Q.get('ex'));
+    applyEx(isFinite(k) ? k : 1);
+    document.querySelectorAll('[data-ex]').forEach((x) => x.setAttribute('aria-pressed', String(Number(x.dataset.ex) === k)));
+  }
+  if (Q.get('copper') === '1') setCopper(true);
   if (Q.get('cap')) {
     const cap = document.createElement('div');
     cap.id = 'cap';

@@ -18,11 +18,16 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$edge = @(
+$browser = @(
+  "C:\Program Files\Google\Chrome\Application\chrome.exe",
+  "C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+  "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe",
   "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
   "C:\Program Files\Microsoft\Edge\Application\msedge.exe"
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $edge) { throw "找不到 Edge，无法逐帧渲染" }
+if (-not $browser) { throw "找不到 Chrome/Edge，无法逐帧渲染" }
+$profileDir = Join-Path $root "out\.browser-profile"
+if (-not (Test-Path $profileDir)) { New-Item -ItemType Directory -Force -Path $profileDir | Out-Null }
 $ffmpeg = if (Test-Path "D:\ffmpeg-7.0.2\bin\ffmpeg.exe") { "D:\ffmpeg-7.0.2\bin\ffmpeg.exe" } else { "ffmpeg" }
 
 $tmp = Join-Path $root "out\frames"
@@ -32,8 +37,8 @@ $script:index = 0
 
 function Grab([string]$url, [string]$label) {
   $png = Join-Path $tmp ("frame_{0:D4}.png" -f $script:index)
-  & $edge --headless=new --disable-gpu --hide-scrollbars --window-size=1280,720 `
-    --virtual-time-budget=4000 --screenshot="$png" "$url" 2>$null | Out-Null
+  & $browser --headless=new --disable-gpu --hide-scrollbars --no-first-run --no-default-browser-check --user-data-dir="$profileDir" --window-size=1280,720 `
+    --virtual-time-budget=8000 --screenshot="$png" "$url" 2>$null | Out-Null
   if (-not (Test-Path $png)) { throw "第 $($script:index) 帧没出图（$label）" }
   $script:index++
   Write-Progress -Activity "逐帧渲染" -Status "$($script:index) 帧 · $label"
@@ -54,7 +59,7 @@ function Orbit([string]$html, [string]$cap, [int]$count, [double]$fromDeg, [doub
   $capq = [uri]::EscapeDataString($cap)
   for ($k = 0; $k -lt $count; $k++) {
     $theta = $fromDeg + ($toDeg - $fromDeg) * $k / [Math]::Max(1, $count - 1)
-    $url = "{0}?ui=0&theta={1:N1}&phi=56&ex=1.6&r=1.72&cap={2}{3}" -f $uri, $theta, $capq, $extra
+    $url = "{0}?ui=0&theta={1:N1}&phi=62&ex=1&r=1.3&cap={2}{3}" -f $uri, $theta, $capq, $extra
     Grab $url "orbit $([int]$theta)°" | Out-Null
   }
 }
