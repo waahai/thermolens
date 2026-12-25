@@ -11,16 +11,18 @@ import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildPcbModel, type PcbModel } from './parse/pcb.js';
 import { MIL_TO_MM } from './geom/path.js';
+import { rasterizeCopper } from './raster/copper.js';
 
-const USAGE = `thermolens v0.1
+const USAGE = `thermolens v0.2
 
 用法:
-  thermolens inspect <工程目录|.epcb2> [--json]   解析并打印层栈与每层铜面积
+  thermolens inspect <工程目录|.epcb2> [--json]      解析并打印层栈与每层铜面积
+  thermolens raster  <工程目录|.epcb2> [--grid 0.5]  栅格化铜几何并核对面积
   thermolens --help
 
 示例:
   thermolens inspect ./examples/03-real-board
-  thermolens inspect ./pcb/PCB1.epcb2 --json
+  thermolens raster  ./examples/03-real-board --grid 0.5
 `;
 
 function findPcbFiles(target: string): string[] {
@@ -111,6 +113,48 @@ function strWidth(s: string): number {
   return n;
 }
 
+function printRaster(model: PcbModel, stepMm: number): void {
+  const r = rasterizeCopper(model, stepMm);
+  const boardW = (r.nx - 2) * stepMm;
+  const boardH = (r.ny - 2) * stepMm;
+  console.log(`工程文件   ${model.source}`);
+  console.log(`网格       ${r.nx} × ${r.ny} 格 @ ${stepMm}mm（约 ${boardW.toFixed(1)} × ${boardH.toFixed(1)} mm）`);
+  console.log('');
+  console.log('层码  名称                    模型面积(mm²)  栅格面积(mm²)  偏差     有铜格数');
+  console.log('----  ----------------------  ------------  ------------  -------  --------');
+  for (const l of model.layers) {
+    const stat = model.copperByLayer.get(l.code);
+    const ras = r.layers.get(l.code);
+    if (!stat && !ras) continue;
+    const modelArea = stat?.areaMm2 ?? 0;
+    const rasterArea = ras?.coveredAreaMm2 ?? 0;
+    const diff = modelArea > 0 ? ((rasterArea - modelArea) / modelArea) * 100 : 0;
+    console.log(
+      [
+        String(l.code).padEnd(4),
+        (l.name || '-').padEnd(22),
+        modelArea.toFixed(2).padStart(12),
+        rasterArea.toFixed(2).padStart(12),
+        `${diff >= 0 ? '+' : ''}${diff.toFixed(1)}%`.padStart(7),
+        String(ras?.cellsWithCopper ?? 0).padStart(8),
+      ].join('  '),
+    );
+  }
+  const a = r.accounting;
+  const pourDiff = a.poursModelMm2 > 0
+    ? ((a.poursRasterMm2 - a.poursModelMm2) / a.poursModelMm2) * 100
+    : 0;
+  console.log('');
+  console.log(
+    `面积自检  走线解析 ${a.linesModelMm2.toFixed(2)} mm²（按段累加，栅格前后恒等）；` +
+      `实铺铜解析 ${a.poursModelMm2.toFixed(2)} mm² → 栅格 ${a.poursRasterMm2.toFixed(2)} mm²（${pourDiff >= 0 ? '+' : ''}${pourDiff.toFixed(1)}%）`,
+  );
+  if (r.warnings.length) {
+    console.log('');
+    for (const w of r.warnings) console.log(`! ${w}`);
+  }
+}
+
 function main(argv: string[]): number {
   const args = argv.slice(2);
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
@@ -121,15 +165,34 @@ function main(argv: string[]): number {
   const cmd = args[0];
   const rest = args.slice(1);
   const asJson = rest.includes('--json');
-  const target = rest.find((a) => !a.startsWith('--'));
 
-  if (cmd !== 'inspect') {
+  // --grid 0.5 / --grid=0.5，两种写法都吃
+  let stepMm = 0.5;
+  let gridSkipIndex = -1;
+  const gi = rest.findIndex((a) => a === '--grid' || a.startsWith('--grid='));
+  if (gi >= 0) {
+    const token = rest[gi];
+    const value = token.includes('=') ? token.slice(token.indexOf('=') + 1) : rest[gi + 1];
+    if (!token.includes('=')) gridSkipIndex = gi + 1;
+    const v = Number(value);
+    if (Number.isFinite(v) && v > 0) stepMm = v;
+    else {
+      console.error(`--grid 需要一个正数（单位 mm），收到：${value}\n`);
+      return 1;
+    }
+  }
+
+  const target = rest.find(
+    (a, i) => !a.startsWith('--') && i !== gridSkipIndex,
+  );
+
+  if (cmd !== 'inspect' && cmd !== 'raster') {
     console.error(`未知命令：${cmd}\n`);
     console.log(USAGE);
     return 1;
   }
   if (!target) {
-    console.error('inspect 需要一个工程目录或 .epcb2 文件路径\n');
+    console.error(`${cmd} 需要一个工程目录或 .epcb2 文件路径\n`);
     return 1;
   }
 
@@ -162,7 +225,8 @@ function main(argv: string[]): number {
   } else {
     for (const m of models) {
       if (m.ok) {
-        printHuman(m.model);
+        if (cmd === 'raster') printRaster(m.model, stepMm);
+        else printHuman(m.model);
         console.log('');
       } else {
         console.error(`${m.file}: ${m.error}`);

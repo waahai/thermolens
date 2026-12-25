@@ -9,6 +9,7 @@ import { parseRecordFile, type RawRecord } from './records.js';
 import { splitDocuments, pickDoc } from './docs.js';
 import {
   complexPolygonArea,
+  evenOddArea,
   decodeSubpath,
   ringBBox,
   mil2ToMm2,
@@ -46,6 +47,31 @@ export interface ComponentInfo {
   angle: number;
 }
 
+/** 走线图元（坐标单位 mil） */
+export interface LinePrim {
+  layer: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  width: number;
+  netName: string;
+}
+
+/** 实铺铜的一段结果：path 为 TPourFill.path（并排语义） */
+export interface PourFillPrim {
+  path: any[];
+  /** 描边宽度（mil）；>0 且 fill=false 时是线填充（热焊盘辐条、网格铺铜） */
+  strokeWidth: number;
+  fill: boolean;
+}
+
+export interface PourPrim {
+  layer: number;
+  netName: string;
+  fills: PourFillPrim[];
+}
+
 export interface PcbModel {
   source: string;
   docUuid: string;
@@ -55,6 +81,8 @@ export interface PcbModel {
   components: ComponentInfo[];
   nets: string[];
   bbox: { minX: number; minY: number; maxX: number; maxY: number } | null;
+  lines: LinePrim[];
+  pours: PourPrim[];
   warnings: string[];
 }
 
@@ -129,6 +157,8 @@ export function buildPcbModel(filePath: string): PcbModel {
   const nets = new Set<string>();
   const warnings: string[] = [];
   const rings: Point[][] = [];
+  const lines: LinePrim[] = [];
+  const pours: PourPrim[] = [];
   const pourMeta = new Map<string, { layer: number; net: string }>();
 
   // POURED 自身不带 layerId，层号要去父级 POUR 上取，所以先扫一遍 POUR
@@ -173,6 +203,15 @@ export function buildPcbModel(filePath: string): PcbModel {
         st.traces += 1;
         st.traceLengthMm += lenMil * 0.0254;
         st.areaMm2 += mil2ToMm2(lenMil * wMil);
+        lines.push({
+          layer,
+          x0: Number(p.startX ?? 0),
+          y0: Number(p.startY ?? 0),
+          x1: Number(p.endX ?? 0),
+          y1: Number(p.endY ?? 0),
+          width: wMil,
+          netName: String(p.netName ?? ''),
+        });
         rings.push([
           [Number(p.startX ?? 0), Number(p.startY ?? 0)],
           [Number(p.endX ?? 0), Number(p.endY ?? 0)],
@@ -211,8 +250,9 @@ export function buildPcbModel(filePath: string): PcbModel {
               areaMil2 += len * strokeW;
             }
           } else {
-            // TPourFill.path 是「并排」语义：每段独立，段间无包含关系
-            areaMil2 += complexPolygonArea(pathArr, 'sideBySide');
+            // TPourFill.path 名义上是「并排」语义，但实测存在"外轮廓 + 内部避让孔"
+            // 混在一段里的情况，用奇偶规则（谁包含谁）才两边都对
+            areaMil2 += evenOddArea(pathArr);
           }
           const first = pathArr[0];
           const ring = Array.isArray(first) ? decodeSubpath(first) : [];
@@ -224,6 +264,15 @@ export function buildPcbModel(filePath: string): PcbModel {
           st.areaMm2 += mil2ToMm2(areaMil2);
           if (meta?.net) nets.add(meta.net);
         }
+        pours.push({
+          layer,
+          netName: meta?.net ?? '',
+          fills: fills.map((f: any) => ({
+            path: Array.isArray(f?.path) ? f.path : [],
+            strokeWidth: Number(f?.strokeWidth ?? 0),
+            fill: f?.fill === true,
+          })),
+        });
         break;
       }
       case 'POUR': {
@@ -327,6 +376,8 @@ export function buildPcbModel(filePath: string): PcbModel {
     components,
     nets: [...nets].filter((n) => n.length > 0).sort(),
     bbox,
+    lines,
+    pours,
     warnings,
   };
 }

@@ -163,6 +163,48 @@ export function polygonArea(ring: Point[]): number {
  */
 export type PolygonMode = 'holes' | 'sideBySide';
 
+/**
+ * 奇偶规则面积：按"谁包含谁"的层数决定加减。
+ * 实测坑：官方示例里 POURED 的一段 path 同时包含外轮廓（5 点，2.155mm²）
+ * 和内部的避让孔（504 点，0.447mm²）。按 sideBySide 全都加起来会虚高 21%，
+ * 按 holes 只认第一段又会漏掉其它独立铜块。奇偶规则两种都对。
+ */
+export function evenOddArea(raw: any): number {
+  if (!Array.isArray(raw)) return 0;
+  const rings = raw
+    .filter((s: any) => Array.isArray(s))
+    .map((s: any) => decodeSubpath(s))
+    .filter((r: Point[]) => r.length >= 3);
+  if (rings.length === 0) return 0;
+  const areas = rings.map((r) => Math.abs(signedArea(r)));
+  let total = 0;
+  for (let i = 0; i < rings.length; i++) {
+    let depth = 0;
+    for (let j = 0; j < rings.length; j++) {
+      if (i === j) continue;
+      if (areas[j] > areas[i] && pointInRing(rings[i][0], rings[j])) depth++;
+    }
+    total += depth % 2 === 0 ? areas[i] : -areas[i];
+  }
+  return total;
+}
+
+export function ringArea(ring: Point[]): number {
+  return Math.abs(signedArea(ring));
+}
+
+export function pointInRing(p: Point, ring: Point[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if (yi > p[1] !== yj > p[1] && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
 export function complexPolygonArea(raw: any, mode: PolygonMode): number {
   if (!Array.isArray(raw)) return 0;
   if (mode === 'sideBySide') {
