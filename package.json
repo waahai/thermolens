@@ -1,7 +1,7 @@
 {
   "name": "thermolens",
   "version": "0.1.0",
-  "description": "Board-level steady-state temperature field for EasyEDA Pro .eprj3 projects",
+  "description": "给 PCB 拍一张热 CT：EasyEDA Pro .eprj3 工程的板级稳态温度场求解与离线 3D 报告",
   "type": "module",
   "bin": {
     "thermolens": "dist/cli.js"
