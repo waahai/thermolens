@@ -31,6 +31,7 @@ export interface FieldFile {
     xMm: number;
     yMm: number;
     nearPart: string | null;
+    nearNet: string | null;
     isLocalMax: boolean;
   }[];
   /** 温度场（℃），行优先，j*nx+i */
@@ -90,6 +91,7 @@ export function buildFieldFile(r: SolveResult, sc: Scenario): FieldFile {
       xMm: round(h.xMm, 3),
       yMm: round(h.yMm, 3),
       nearPart: h.nearPart,
+      nearNet: h.nearNet,
       isLocalMax: h.isLocalMax,
     })),
     tempC: Array.from(fvm.t, (v) => round(v, 2)),

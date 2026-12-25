@@ -8,6 +8,10 @@
 
 给一块还没打样的 PCB 算一遍「满载时会烫在哪」：读 `.eprj3` 工程 → 解稳态温度场 → 定位热点 → 给出「加宽哪段、补几个过孔」的建议 → 出一份可旋转、可切片的离线 3D 报告。
 
+![官方示例板 · VCC/GND 各 3A · 0.1mm 网格](docs/ct-3a-trace.png)
+
+上面这张不是渲染稿：0.664W 的走线焦耳热（手算 `I²R` 一致到 0.000%）解出来的峰值 200.6℃、均温 144.2℃，报告里的每个像素都能追回 `field.json` 里的一个数。
+
 ## 为什么叫"热 CT"
 
 医学 CT 不是"拍一张照片"，是把物体切成一层层断面再重建三维。PCB 的热问题恰好也是这样：**俯视图永远看不出热有没有下到内层地平面**，必须一层层切开看。
@@ -32,13 +36,15 @@
 
 而设计时要回答的是**面**：整块板的温度怎么分布、热点落在哪、热往哪个方向走、铜皮还有没有载流余量。全板温度场过去只有 Ansys Icepak、Cadence Celsius 这类重型 3D 工具能做——装不上、学不起，也读不了 `.eprj3`。
 
-## 现在能做什么（v0.3）
+## 现在能做什么（v0.6）
 
 ```bash
 npm install
-npx tsx src/cli.ts inspect <工程目录 | .epcb2> [--json]
-npx tsx src/cli.ts raster  <工程目录 | .epcb2> [--grid 0.2] [--json]
-npx tsx src/cli.ts solve   <工程目录 | .epcb2> --scenario <工况.json> [--grid 0.2] [--out field.json] [--json]
+npx tsx src/cli.ts inspect <工程目录 | .epcb2> [--json]       # 层栈与铜面积
+npx tsx src/cli.ts raster  <工程目录 | .epcb2> [--grid 0.2]   # 栅格化并对账
+npx tsx src/cli.ts solve   <工程目录 | .epcb2> --scenario <工况.json> --grid 0.2 [--out field.json]
+npx tsx src/cli.ts check   <工程目录 | .epcb2> --scenario <工况.json> --grid 0.2
+npx tsx src/cli.ts report  <工程目录 | .epcb2> --scenario <工况.json> --grid 0.2 [--out out/report.html]
 ```
 
 `inspect` 解析工程并打印层栈与每层铜面积，例如官方示例板：
@@ -89,17 +95,54 @@ npx tsx src/cli.ts solve   <工程目录 | .epcb2> --scenario <工况.json> [--g
 
 焊盘进来之前（热源悬在 FR4 上）同一工况峰值是 120.5℃，焊盘接入后降到 98.9℃——热量从焊盘进铜、再由铜铺开，这正是"焊盘必须进栅格"的数值证据。
 
+`check` 一条命令把能自证的东西全证一遍。下面是「VCC/GND 各 3A」工况的实测输出（可直接复现）：
+
+```
+验收自检 · 官方示例板 · 载流工况（VCC 3A / GND 3A，无器件发热）
+
+结论  项目        判据                             实测
+----  ----------  -------------------------------  ----------------------------------
+PASS  能量账      残差 < 0.1%                      0.0000%
+      进 0.6643W · 表面 0.6643W · 定温 0.0000W
+PASS  走线焦耳热  与手算偏差 < 1%                  0.66429W / 手算 0.66429W（0.000%）
+      VCC 3A 16.2mm 10mil R=0.03129Ω · GND 3A 22.0mm 10mil R=0.04252Ω
+PASS  焊盘面积    |偏差| ≤ 1%                      -0.00%（8.45 → 8.45 mm²）
+PASS  铺铜面积    |偏差| ≤ 5%（口径：0.1mm 网格）  +4.8%
+PASS  重叠量      ≤ 铜总量 10%（物理重叠）         0.73 mm²（3.3%）
+PASS  网格收敛    0.2mm → 0.05mm 峰值变化 ≤ 10%    196.4℃ → 201.7℃，3.1%
+PASS  热点判定    第一位热点是局部极大             196.44℃ @ (0.33, -10.67)
+```
+
+七条全绿才叫"算出来了"。注意 `走线焦耳热` 那行的口径：`R = ρL/A` 是拿每段走线的长、宽、铜厚手算的，求解器的 `I²R` 与它一致到 5 位小数——**这条对得上，温度场才谈得上可信**。
+
+`report` 出 3D 热 CT：单文件 HTML，three.js 内联，断网双击即开，可拖动旋转、滚轮缩放、切俯视/侧视、1×/2×/4× 抬高倍率、叠看铺铜底图。
+
+![两颗 0603 发热：0.12W + 0.06W](docs/ct-0603.png)
+
+同一块板换一份工况就是另一个故事：`examples/02-trace-current` 里 3A 走线烧到 200℃，`examples/03-real-board` 里两颗 0603 只到 98.9℃。**工况是文件，不是参数面板**——改一个数字，重算一遍，报告自动跟着变。
+
+## 三个可运行案例
+
+| 案例 | 干什么 | 一条命令 |
+| --- | --- | --- |
+| `examples/01-bar-1d` | 一维散热棒对闭式解，出二阶收敛表（实测收敛阶 2.00） | `npx tsx examples/01-bar-1d/verify.ts` |
+| `examples/02-trace-current` | 载流工况：3A 走线的 `I²R` 与手算对账、热点落在哪条网络上 | `npx tsx src/cli.ts check examples/03-real-board --scenario examples/02-trace-current/scenario.json --grid 0.2` |
+| `examples/03-real-board` | 官方 KiCad→EasyEDA 示例板，两颗 0603 发热，出 3D 报告 | `npx tsx src/cli.ts report examples/03-real-board --scenario examples/03-real-board/scenario.json --grid 0.2` |
+
+案例 02 借用案例 03 的板子，只换一份工况 JSON——这正好说明"板是输入、工况是变量"。
+
 ## 路线图
 
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
-| v0.1 | `.eprj3` 记录流解析、文档切分、层栈与铜面积 | ✅ 已完成 |
-| v0.2 | 铜几何栅格化（走线按面积守恒、铺铜含孔洞、辐条按线宽） | ✅ 已完成（面积对账 ≤1%） |
-| v0.3 | 2D 稳态有限体积求解 + 解析解对账 + 工况 JSON + `field.json` | ✅ 已完成（1D 4/4、能量残差 0.000%） |
-| v0.4 | 焊盘入栅格（热源真正落在铜上）+ 焦耳热源 + 判据与建议 | 🚧 进行中 |
-| v0.5 | 2.5D 层剖面（该不该加散热过孔） | ⬜ 计划中 |
-| v0.6 | 离线 3D 报告（three.js 单文件 HTML + PNG + MP4） | ⬜ 计划中 |
-| v0.7 | MCP Server（`inspect_project` / `solve_thermal` / `explain_hotspots`） | ⬜ 计划中 |
+| v0.1 | `.eprj3` 记录流解析、文档切分、层栈与铜面积 | ✅ |
+| v0.2 | 铜几何栅格化（走线按面积守恒、铺铜含孔洞、辐条按线宽） | ✅ |
+| v0.3 | 2D 稳态有限体积求解 + 解析解对账 + 工况 JSON + `field.json` | ✅ |
+| v0.4 | 焊盘按器件位姿入栅格、焦耳热源、`check` 自检、热点标网络名 | ✅ |
+| v0.5 | 2.5D 层剖面（该不该加散热过孔） | 🚧 |
+| v0.6 | 离线 3D 报告（单文件 HTML） | ✅ |
+| v0.7 | 演示视频（同一份 HTML 逐帧渲染 + ffmpeg） | 🚧 |
+| v0.8 | MCP Server（`inspect_project` / `solve_thermal` / `explain_hotspots`）+ Agent Skill | ⬜ |
 
 目标验收标准见 [ACCEPTANCE.md](./ACCEPTANCE.md)。
 
@@ -114,6 +157,8 @@ npx tsx src/cli.ts solve   <工程目录 | .epcb2> --scenario <工况.json> [--g
 5. **`LAYER_PHYS.thickness` 的单位，规范说一套、文件可能是另一套**。规范写的是 `mm × 10`（0.1mm 单位）；但官方 KiCad 转换来的示例板这一列填的是 **mil**：介质 59.449、铜箔 1.379、阻焊 0.394。按 0.1mm 读出来是 6.3mm 厚的板配 0.138mm 铜（5.4oz），按 mil 读是 1.60mm 板配 0.035mm 铜（1oz）——后者才对得上常见工艺。程序按"整板厚度是否落在 0.4~3.2mm"自动判单位并告警，**这个判据写进日志，不偷偷改**。
 
 顺带一个不是格式、但同样会毁掉结果的坑：**按 `/TOP/` 这类正则挑铜层，第一个命中的往往是 `TOP_SOLDER_MASK`（0.01mm）**。铜厚被当成 10µm，面内导热掉一个量级，同一块板 0.25W 能从 60℃ 算出 240℃。必须按 `type ∈ {TOP, BOTTOM, SIGNAL, PLANE}` 精确匹配。
+
+最后一个坑最隐蔽：**板上的焊盘不在 PCB 文档里**。`PAD` 记录数为 0，焊盘全长在 FOOTPRINT 文档里，得走 `COMPONENT.attrs.DeviceName(JSON).uuid → DEVICE → DEVICE.META.attributes.Footprint → FOOTPRINT.PAD` 这条四跳链路，再按器件位姿变换到板坐标。而且**旋转方向与 Y 轴朝向有四种约定**（顺/逆时针 × Y 上/下），猜错一次全板焊盘镜像。我们的做法是不猜：四种候选各变换一遍，用"焊盘中心到最近走线端点的距离"打分取最小——示例板选中「顺时针·Y向下」，**平均偏差 0.0 mil**，也就是焊盘正好压在走线端点上。这条既是校准，也是验证。
 
 ## 边界（明确不做）
 
@@ -131,9 +176,20 @@ npx tsx src/cli.ts solve   <工程目录 | .epcb2> --scenario <工况.json> [--g
 src/parse/records.ts   head||payload 记录流解析
 src/parse/docs.ts      按 DOCHEAD 切分文档
 src/parse/pcb.ts       层栈、走线/焊盘/铺铜面积、器件与网络
+src/parse/footprints.ts  封装焊盘 + 四种旋转约定打分（不猜朝向）
 src/geom/path.ts       官方 token 语法（L / ARC / CARC / R / CIRCLE）
+src/raster/copper.ts   铜几何 → 求解器网格（面积守恒撒点、按类别对账）
+src/thermal/fvm.ts     稳态有限体积（SOR），同时输出能量账单
+src/model/scenario.ts  工况 JSON
+src/model/build.ts     栅格 → 等效导热 + 体热源 + 焦耳热 + 定温
+src/model/solve.ts     求解 → 热点（标最近器件与网络）
+src/model/field.ts     field.json（定小数位，逐字节可复现）
+src/report/check.ts    一条命令七项自检
+src/report/html.ts     单文件离线 3D 热 CT
 src/cli.ts             命令行入口
-examples/              可运行的测试案例
+vendor/three.min.js    three.js 0.147（MIT）离线副本，构建时内联
+examples/              三个可运行案例
+docs/                  README 配图
 ```
 
 ## 许可

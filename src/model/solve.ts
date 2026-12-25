@@ -17,8 +17,10 @@ export interface Hotspot {
   riseC: number;
   xMm: number;
   yMm: number;
-  /** 该点最近的器位（若 3mm 内） */
+  /** 该点最近的器件（若 3mm 内） */
   nearPart: string | null;
+  /** 该点最近的走线网络（若 0.5mm 内）——载流工况下热点多半躺在走线上，不是器件上 */
+  nearNet: string | null;
   /** 局部极大值（周围 8 格都更冷）——"热点"这个词的严格用法 */
   isLocalMax: boolean;
 }
@@ -143,6 +145,16 @@ function findHotspots(
         nearPart = c.deviceName || c.id;
       }
     }
+    // 最近走线：点到线段距离，阈值 0.5mm（≈20mil）
+    let nearNet: string | null = null;
+    let bestLineD = 0.5 / MIL_TO_MM;
+    for (const ln of model.lines) {
+      const d = pointSegDist(xMil, yMil, ln.x0, ln.y0, ln.x1, ln.y1);
+      if (d < bestLineD && ln.netName) {
+        bestLineD = d;
+        nearNet = ln.netName;
+      }
+    }
     return {
       rank: k + 1,
       tempC: p.t,
@@ -150,7 +162,19 @@ function findHotspots(
       xMm: xMil * MIL_TO_MM,
       yMm: yMil * MIL_TO_MM,
       nearPart,
+      nearNet,
       isLocalMax: localMax,
     };
   });
+}
+
+/** 点到线段的距离（与走线同一套 mil 坐标） */
+function pointSegDist(px: number, py: number, x0: number, y0: number, x1: number, y1: number): number {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len2 = dx * dx + dy * dy;
+  if (len2 === 0) return Math.hypot(px - x0, py - y0);
+  let t = ((px - x0) * dx + (py - y0) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x0 + t * dx), py - (y0 + t * dy));
 }

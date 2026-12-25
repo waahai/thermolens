@@ -16,6 +16,7 @@ import { loadScenario, type Scenario } from './model/scenario.js';
 import { solveBoard, type SolveResult } from './model/solve.js';
 import { buildFieldFile, writeFieldFile } from './model/field.js';
 import { buildReportHtml } from './report/html.js';
+import { runChecks, printChecks } from './report/check.js';
 
 const USAGE = `thermolens v0.4
 
@@ -26,6 +27,8 @@ const USAGE = `thermolens v0.4
                                                      求解板级稳态温度场并定位热点
   thermolens report  <工程目录|.epcb2> --scenario <工况.json> [--grid 0.2] [--out report.html] [--clip-p99]
                                                      出单文件 3D 热 CT 报告（离线可看）
+  thermolens check   <工程目录|.epcb2> --scenario <工况.json> [--grid 0.2]
+                                                     一条命令跑完能量账/焦耳热/面积/网格收敛/热点判定
   thermolens --help
 
 示例:
@@ -33,6 +36,7 @@ const USAGE = `thermolens v0.4
   thermolens raster  ./examples/03-real-board --grid 0.2
   thermolens solve   ./examples/03-real-board --scenario ./examples/03-real-board/scenario.json --grid 0.2
   thermolens report  ./examples/03-real-board --scenario ./examples/03-real-board/scenario.json --grid 0.2
+  thermolens check   ./examples/02-trace-current --scenario ./examples/02-trace-current/scenario.json --grid 0.2
 `;
 
 function findPcbFiles(target: string): string[] {
@@ -202,7 +206,7 @@ function printSolve(r: SolveResult, sc: Scenario, outPath?: string): void {
       `max ${r.stats.maxC.toFixed(1)}℃ · 收敛 ${r.fvm.iterations} 次迭代`,
   );
   console.log('');
-  console.log('热点  温度(℃)  温升(℃)  位置(mm)         最近器件');
+  console.log('热点  温度(℃)  温升(℃)  位置(mm)         最近');
   console.log('----  --------  -------  ---------------  --------');
   for (const h of r.hotspots) {
     console.log(
@@ -211,7 +215,7 @@ function printSolve(r: SolveResult, sc: Scenario, outPath?: string): void {
         h.tempC.toFixed(2).padStart(8),
         h.riseC.toFixed(2).padStart(7),
         `${h.xMm.toFixed(2)}, ${h.yMm.toFixed(2)}`.padStart(15),
-        (h.nearPart ?? '-').slice(0, 24),
+        (h.nearNet ? `${h.nearNet} 走线` : (h.nearPart ?? '-')).slice(0, 24),
       ].join('  '),
     );
   }
@@ -269,7 +273,7 @@ function main(argv: string[]): number {
       i !== optSkipIndex('--out'),
   );
 
-  if (cmd !== 'inspect' && cmd !== 'raster' && cmd !== 'solve' && cmd !== 'report') {
+  if (cmd !== 'inspect' && cmd !== 'raster' && cmd !== 'solve' && cmd !== 'report' && cmd !== 'check') {
     console.error(`未知命令：${cmd}\n`);
     console.log(USAGE);
     return 1;
@@ -277,6 +281,34 @@ function main(argv: string[]): number {
   if (!target) {
     console.error(`${cmd} 需要一个工程目录或 .epcb2 文件路径\n`);
     return 1;
+  }
+
+  if (cmd === 'check') {
+    const scenarioPath = optValue('--scenario');
+    if (!scenarioPath) {
+      console.error('check 需要一个工况文件：--scenario <path.json>\n');
+      console.log(USAGE);
+      return 1;
+    }
+    let sc;
+    try {
+      sc = loadScenario(scenarioPath);
+    } catch (e) {
+      console.error(`工况文件读不了：${(e as Error).message}`);
+      return 1;
+    }
+    const file = findPcbFiles(target)[0];
+    try {
+      const rep = runChecks(file, sc, stepMm);
+      console.log(`验收自检 · ${sc.name}`);
+      console.log(`工程文件   ${file}`);
+      console.log('');
+      printChecks(rep);
+      return rep.passed ? 0 : 3;
+    } catch (e) {
+      console.error(`${file}: ${(e as Error).message}`);
+      return 2;
+    }
   }
 
   if (cmd === 'report') {

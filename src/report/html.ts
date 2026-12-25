@@ -146,7 +146,7 @@ export function buildReportHtml(field: FieldFile, meta: ReportMeta = {}): string
       ${field.hotspots
         .slice(0, 5)
         .map(
-          (h) => `<tr><td class="n">${h.rank}</td><td>${h.tempC.toFixed(1)}℃</td><td>+${h.riseC.toFixed(1)}</td><td class="n">${h.xMm.toFixed(2)}, ${h.yMm.toFixed(2)}</td><td class="n">${esc(h.nearPart ?? '-')}</td></tr>`,
+          (h) => `<tr><td class="n">${h.rank}</td><td>${h.tempC.toFixed(1)}℃</td><td>+${h.riseC.toFixed(1)}</td><td class="n">${h.xMm.toFixed(2)}, ${h.yMm.toFixed(2)}</td><td class="n">${esc(h.nearNet ? `${h.nearNet} 走线` : (h.nearPart ?? '-'))}</td></tr>`,
         )
         .join('\n      ')}
     </tbody>
@@ -180,6 +180,7 @@ const D = ${JSON.stringify(payload)};
   const range = Math.max(0.01, scale.max - scale.min);
   const maxRise = Math.max(0.01, scale.max - D.scenario.ambientC);
   const diag = Math.hypot(w, h);
+  const u = Math.max(w, h) / 55; // 标注尺度按板子大小定，不能按格宽定（换网格会把标签缩没）
   const baseEx = 0.42 * diag / maxRise; // mm 抬升 / ℃
   let ex = baseEx;
 
@@ -322,7 +323,7 @@ const D = ${JSON.stringify(payload)};
     const tex = new THREE.CanvasTexture(c);
     tex.anisotropy = 4;
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
-    sp.scale.set(step * 15, step * 5.6, 1);
+    sp.scale.set(u * 9, u * 3.4, 1);
     return sp;
   }
 
@@ -334,7 +335,7 @@ const D = ${JSON.stringify(payload)};
     const picked = [];
     for (const hp of D.hotspots) {
       if (picked.length >= 3) break;
-      if (picked.every((q) => Math.hypot(q.xMm - hp.xMm, q.yMm - hp.yMm) > step * 12)) picked.push(hp);
+      if (picked.every((q) => Math.hypot(q.xMm - hp.xMm, q.yMm - hp.yMm) > u * 12)) picked.push(hp);
     }
     const top = picked;
     const mat = new THREE.LineBasicMaterial({ color: 0xffb27a, transparent: true, opacity: 0.85 });
@@ -347,11 +348,11 @@ const D = ${JSON.stringify(payload)};
       const yTop = (hp.tempC - scale.min) * ex;
       const geom = new THREE.BufferGeometry().setFromPoints([
         new THREE.Vector3(cx, yTop, cz),
-        new THREE.Vector3(cx, yTop + step * (4 + hp.rank * 4), cz),
+        new THREE.Vector3(cx, yTop + u * (1.2 + hp.rank * 0.6), cz),
       ]);
       pins.add(new THREE.Line(geom, mat));
-      const sp = labelSprite(hp.tempC.toFixed(1) + '℃', '#' + hp.rank + ' ' + (hp.nearPart || ''));
-      sp.position.set(cx, yTop + step * (8 + hp.rank * 4), cz);
+      const sp = labelSprite(hp.tempC.toFixed(1) + '℃', '#' + hp.rank + ' ' + (hp.nearNet ? hp.nearNet + ' 走线' : (hp.nearPart || '')));
+      sp.position.set(cx, yTop + u * (2.2 + hp.rank * 0.6), cz);
       pins.add(sp);
     }
   }

@@ -1,0 +1,13 @@
+{
+  "name": "官方示例板 · 载流工况（VCC 3A / GND 3A，无器件发热）",
+  "ambientC": 25,
+  "hTop": 12,
+  "hBot": 12,
+  "kFr4": 0.3,
+  "kCu": 390,
+  "parts": [],
+  "traces": [
+    { "net": "VCC", "currentA": 3 },
+    { "net": "GND", "currentA": 3 }
+  ]
+}
