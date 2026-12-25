@@ -1,0 +1,332 @@
+/**
+ * 从 .epcb2 的 PCB 文档里抽出热分析需要的板级模型：
+ * 层栈、每层铜面积、走线/焊盘/铺铜、器件与网络。
+ *
+ * 单位约定：坐标与线宽 mil；LAYER_PHYS.thickness 是 0.1mm 单位。
+ */
+import { readFileSync } from 'node:fs';
+import { parseRecordFile, type RawRecord } from './records.js';
+import { splitDocuments, pickDoc } from './docs.js';
+import {
+  complexPolygonArea,
+  decodeSubpath,
+  ringBBox,
+  mil2ToMm2,
+  type Point,
+} from '../geom/path.js';
+
+export interface LayerInfo {
+  code: number;
+  name: string;
+  type: string;
+  enabled: boolean;
+  zIndex: number | null;
+  /** 芯板/介质厚度（mm） */
+  thicknessMm: number | null;
+  material: string | null;
+  permittivity: number | null;
+}
+
+export interface CopperStat {
+  /** 铜面积（mm²），含走线、焊盘、实铺铜 */
+  areaMm2: number;
+  /** 走线总长（mm） */
+  traceLengthMm: number;
+  traces: number;
+  pads: number;
+  pours: number;
+}
+
+export interface ComponentInfo {
+  id: string;
+  deviceName: string;
+  layerId: number;
+  xMil: number;
+  yMil: number;
+  angle: number;
+}
+
+export interface PcbModel {
+  source: string;
+  docUuid: string;
+  editVersion: string;
+  layers: LayerInfo[];
+  copperByLayer: Map<number, CopperStat>;
+  components: ComponentInfo[];
+  nets: string[];
+  bbox: { minX: number; minY: number; maxX: number; maxY: number } | null;
+  warnings: string[];
+}
+
+function layerCodeFromId(id: string | undefined): number | null {
+  if (!id) return null;
+  try {
+    const arr = JSON.parse(id);
+    if (Array.isArray(arr) && typeof arr[1] === 'number') return arr[1];
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+/** 取键值型 id 的第二段，例如 ["POURED","bbe7..."] 取 "bbe7..." */
+function secondKeyOfId(id: string | undefined): string | null {
+  if (!id) return null;
+  try {
+    const arr = JSON.parse(id);
+    if (Array.isArray(arr) && typeof arr[1] === 'string') return arr[1];
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+function emptyStat(): CopperStat {
+  return { areaMm2: 0, traceLengthMm: 0, traces: 0, pads: 0, pours: 0 };
+}
+
+function ensure(map: Map<number, CopperStat>, layer: number): CopperStat {
+  let s = map.get(layer);
+  if (!s) {
+    s = emptyStat();
+    map.set(layer, s);
+  }
+  return s;
+}
+
+function padAreaMil2(pad: any): number {
+  const d = pad?.defaultPad;
+  if (!d) return 0;
+  const t = String(d.padType ?? '').toUpperCase();
+  const w = Number(d.width ?? 0);
+  const h = Number(d.height ?? 0);
+  if (t.includes('CIRCLE') || t === 'CIRCLE') {
+    const r = w / 2;
+    return Math.PI * r * r;
+  }
+  if (t.includes('OBLONG') || t.includes('ELLIPSE')) {
+    return Math.PI * (w / 2) * (h / 2);
+  }
+  return Math.abs(w * h);
+}
+
+export function buildPcbModel(filePath: string): PcbModel {
+  const text = readFileSync(filePath, 'utf8');
+  const records = parseRecordFile(text);
+  const docs = splitDocuments(records);
+  const pcbDoc = pickDoc(docs, 'PCB');
+
+  if (!pcbDoc) {
+    throw new Error(
+      `没有找到 PCB 文档（文件里只有：${docs.map((d) => d.docType).join(', ')}）`,
+    );
+  }
+
+  const layers = new Map<number, LayerInfo>();
+  const phys = new Map<number, RawRecord>();
+  const copperByLayer = new Map<number, CopperStat>();
+  const components: ComponentInfo[] = [];
+  const nets = new Set<string>();
+  const warnings: string[] = [];
+  const rings: Point[][] = [];
+  const pourMeta = new Map<string, { layer: number; net: string }>();
+
+  // POURED 自身不带 layerId，层号要去父级 POUR 上取，所以先扫一遍 POUR
+  for (const r of pcbDoc.records) {
+    if (r.type !== 'POUR' || !r.id) continue;
+    pourMeta.set(r.id, {
+      layer: Number(r.payload?.layerId ?? 1),
+      net: String(r.payload?.netName ?? ''),
+    });
+  }
+
+  for (const r of pcbDoc.records) {
+    const p = r.payload ?? {};
+    switch (r.type) {
+      case 'LAYER': {
+        const code = layerCodeFromId(r.id);
+        if (code == null) break;
+        layers.set(code, {
+          code,
+          name: String(p.layerName ?? ''),
+          type: String(p.layerType ?? ''),
+          enabled: p.use !== false,
+          zIndex: null,
+          thicknessMm: null,
+          material: null,
+          permittivity: null,
+        });
+        break;
+      }
+      case 'LAYER_PHYS': {
+        const code = layerCodeFromId(r.id);
+        if (code != null) phys.set(code, r);
+        break;
+      }
+      case 'LINE': {
+        const layer = Number(p.layerId ?? 1);
+        const dx = Number(p.endX ?? 0) - Number(p.startX ?? 0);
+        const dy = Number(p.endY ?? 0) - Number(p.startY ?? 0);
+        const lenMil = Math.hypot(dx, dy);
+        const wMil = Number(p.width ?? 0);
+        const st = ensure(copperByLayer, layer);
+        st.traces += 1;
+        st.traceLengthMm += lenMil * 0.0254;
+        st.areaMm2 += mil2ToMm2(lenMil * wMil);
+        rings.push([
+          [Number(p.startX ?? 0), Number(p.startY ?? 0)],
+          [Number(p.endX ?? 0), Number(p.endY ?? 0)],
+        ]);
+        if (p.netName) nets.add(String(p.netName));
+        break;
+      }
+      case 'PAD': {
+        const layer = Number(p.layerId ?? 1);
+        const st = ensure(copperByLayer, layer);
+        st.pads += 1;
+        st.areaMm2 += mil2ToMm2(padAreaMil2(p));
+        if (p.netName) nets.add(String(p.netName));
+        break;
+      }
+      case 'POURED': {
+        const fills = Array.isArray(p.pourFill) ? p.pourFill : [];
+        const parentId = secondKeyOfId(r.id);
+        const meta = parentId ? pourMeta.get(parentId) : undefined;
+        const layer = meta?.layer ?? 1;
+        let areaMil2 = 0;
+        for (const f of fills) {
+          const pathArr = Array.isArray(f?.path) ? f.path : [];
+          const strokeW = Number(f?.strokeWidth ?? 0);
+          if (strokeW > 0 && f?.fill !== true) {
+            // 描边型结果（热焊盘辐条、网格铺铜的线填充）：面积 = 折线长 × 线宽
+            for (const sub of pathArr) {
+              const pts = decodeSubpath(sub);
+              let len = 0;
+              for (let i = 1; i < pts.length; i++) {
+                len += Math.hypot(
+                  pts[i][0] - pts[i - 1][0],
+                  pts[i][1] - pts[i - 1][1],
+                );
+              }
+              areaMil2 += len * strokeW;
+            }
+          } else {
+            // TPourFill.path 是「并排」语义：每段独立，段间无包含关系
+            areaMil2 += complexPolygonArea(pathArr, 'sideBySide');
+          }
+          const first = pathArr[0];
+          const ring = Array.isArray(first) ? decodeSubpath(first) : [];
+          if (ring.length >= 3) rings.push(ring);
+        }
+        if (areaMil2 > 0) {
+          const st = ensure(copperByLayer, layer);
+          st.pours += 1;
+          st.areaMm2 += mil2ToMm2(areaMil2);
+          if (meta?.net) nets.add(meta.net);
+        }
+        break;
+      }
+      case 'POUR': {
+        if (p.netName) nets.add(String(p.netName));
+        break;
+      }
+      case 'COMPONENT': {
+        let deviceName = '';
+        const raw = p.attrs?.DeviceName;
+        if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+          try {
+            deviceName = JSON.parse(raw)?.name ?? '';
+          } catch {
+            deviceName = raw;
+          }
+        } else if (typeof raw === 'string') {
+          deviceName = raw;
+        }
+        components.push({
+          id: String(r.id ?? ''),
+          deviceName,
+          layerId: Number(p.layerId ?? 1),
+          xMil: Number(p.x ?? 0),
+          yMil: Number(p.y ?? 0),
+          angle: Number(p.angle ?? 0),
+        });
+        break;
+      }
+      case 'NET': {
+        if (p.netName) nets.add(String(p.netName));
+        break;
+      }
+      case 'PAD_NET': {
+        if (p.netName) nets.add(String(p.netName));
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  // 合并 LAYER_PHYS：厚度是 0.1mm 单位
+  for (const [code, rec] of phys) {
+    const p = rec.payload ?? {};
+    const info = layers.get(code);
+    const thicknessMm = Number.isFinite(Number(p.thickness))
+      ? Number(p.thickness) / 10
+      : null;
+    if (info) {
+      info.thicknessMm = thicknessMm;
+      info.material = p.material ?? null;
+      info.permittivity = p.permittivity ?? null;
+      info.zIndex = Number.isFinite(Number(p.zIndex)) ? Number(p.zIndex) : null;
+    } else {
+      layers.set(code, {
+        code,
+        name: `layer-${code}`,
+        type: 'UNKNOWN',
+        enabled: true,
+        zIndex: Number.isFinite(Number(p.zIndex)) ? Number(p.zIndex) : null,
+        thicknessMm,
+        material: p.material ?? null,
+        permittivity: p.permittivity ?? null,
+      });
+    }
+  }
+
+  const layerList = [...layers.values()].sort((a, b) => {
+    const za = a.zIndex ?? 999;
+    const zb = b.zIndex ?? 999;
+    if (za !== zb) return za - zb;
+    return a.code - b.code;
+  });
+
+  let bbox: PcbModel['bbox'] = null;
+  for (const ring of rings) {
+    if (ring.length < 2) continue;
+    const b = ringBBox(ring);
+    if (!bbox) bbox = { ...b };
+    else {
+      bbox.minX = Math.min(bbox.minX, b.minX);
+      bbox.minY = Math.min(bbox.minY, b.minY);
+      bbox.maxX = Math.max(bbox.maxX, b.maxX);
+      bbox.maxY = Math.max(bbox.maxY, b.maxY);
+    }
+  }
+  if (!bbox) warnings.push('没有取到任何铜几何，板框与铜面积都不可用');
+
+  const copperLayers = layerList.filter((l) => {
+    const t = l.type.toUpperCase();
+    return t === 'TOP' || t === 'BOTTOM' || t.includes('INNER') || t.includes('SIGNAL') || t.includes('PLANE');
+  });
+  if (copperLayers.length === 0) warnings.push('层表里没有识别出铜层（TOP/BOTTOM/INNER）');
+
+  return {
+    source: filePath,
+    docUuid: pcbDoc.docUuid,
+    editVersion: String(pcbDoc.head?.payload?.editVersion ?? ''),
+    layers: layerList,
+    copperByLayer,
+    components,
+    nets: [...nets].filter((n) => n.length > 0).sort(),
+    bbox,
+    warnings,
+  };
+}

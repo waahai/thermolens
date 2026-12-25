@@ -1,0 +1,31 @@
+{
+  "name": "thermolens",
+  "version": "0.1.0",
+  "description": "Board-level steady-state temperature field for EasyEDA Pro .eprj3 projects",
+  "type": "module",
+  "bin": {
+    "thermolens": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/cli.ts",
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "easyeda",
+    "eprj3",
+    "thermal",
+    "pcb",
+    "temperature-field",
+    "嘉立创EDA"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
