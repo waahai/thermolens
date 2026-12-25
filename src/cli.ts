@@ -7,28 +7,32 @@
  * inspect 回答一个问题：这个工程到底有什么——几层、每层铜多少、器件与网络多少。
  * 它是后续 thermal solve 的前置自检，也是"解析结果与 EDA 所见一致"这条验收的依据。
  */
-import { readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
 import { buildPcbModel, type PcbModel } from './parse/pcb.js';
 import { MIL_TO_MM } from './geom/path.js';
 import { rasterizeCopper } from './raster/copper.js';
 import { loadScenario, type Scenario } from './model/scenario.js';
 import { solveBoard, type SolveResult } from './model/solve.js';
 import { buildFieldFile, writeFieldFile } from './model/field.js';
+import { buildReportHtml } from './report/html.js';
 
-const USAGE = `thermolens v0.3
+const USAGE = `thermolens v0.4
 
 用法:
   thermolens inspect <工程目录|.epcb2> [--json]      解析并打印层栈与每层铜面积
   thermolens raster  <工程目录|.epcb2> [--grid 0.5]  栅格化铜几何并核对面积
   thermolens solve   <工程目录|.epcb2> --scenario <工况.json> [--grid 0.2] [--out field.json] [--json]
                                                      求解板级稳态温度场并定位热点
+  thermolens report  <工程目录|.epcb2> --scenario <工况.json> [--grid 0.2] [--out report.html] [--clip-p99]
+                                                     出单文件 3D 热 CT 报告（离线可看）
   thermolens --help
 
 示例:
   thermolens inspect ./examples/03-real-board
   thermolens raster  ./examples/03-real-board --grid 0.2
   thermolens solve   ./examples/03-real-board --scenario ./examples/03-real-board/scenario.json --grid 0.2
+  thermolens report  ./examples/03-real-board --scenario ./examples/03-real-board/scenario.json --grid 0.2
 `;
 
 function findPcbFiles(target: string): string[] {
@@ -265,7 +269,7 @@ function main(argv: string[]): number {
       i !== optSkipIndex('--out'),
   );
 
-  if (cmd !== 'inspect' && cmd !== 'raster' && cmd !== 'solve') {
+  if (cmd !== 'inspect' && cmd !== 'raster' && cmd !== 'solve' && cmd !== 'report') {
     console.error(`未知命令：${cmd}\n`);
     console.log(USAGE);
     return 1;
@@ -273,6 +277,45 @@ function main(argv: string[]): number {
   if (!target) {
     console.error(`${cmd} 需要一个工程目录或 .epcb2 文件路径\n`);
     return 1;
+  }
+
+  if (cmd === 'report') {
+    const scenarioPath = optValue('--scenario');
+    if (!scenarioPath) {
+      console.error('report 需要一个工况文件：--scenario <path.json>\n');
+      console.log(USAGE);
+      return 1;
+    }
+    const outPath = optValue('--out') ?? join('out', 'thermolens-report.html');
+    let sc;
+    try {
+      sc = loadScenario(scenarioPath);
+    } catch (e) {
+      console.error(`工况文件读不了：${(e as Error).message}`);
+      return 1;
+    }
+    const files = findPcbFiles(target);
+    const file = files[0];
+    try {
+      const r = solveBoard(file, sc, stepMm);
+      const html = buildReportHtml(buildFieldFile(r, sc), {
+        sourceFile: file,
+        clipP99: rest.includes('--clip-p99'),
+      });
+      mkdirSync(dirname(outPath), { recursive: true });
+      writeFileSync(outPath, html, 'utf8');
+      const kb = (Buffer.byteLength(html, 'utf8') / 1024).toFixed(0);
+      console.log(`3D 热 CT 报告 · ${sc.name}`);
+      console.log(
+        `温度       min ${r.stats.minC.toFixed(1)}℃ · mean ${r.stats.meanC.toFixed(1)}℃ · max ${r.stats.maxC.toFixed(1)}℃`,
+      );
+      console.log(`已写出 ${outPath}（${kb} KB，单文件、离线可开）`);
+      if (files.length > 1) console.log(`! 工程里有 ${files.length} 个 .epcb2，只画了 ${file}`);
+    } catch (e) {
+      console.error(`${file}: ${(e as Error).message}`);
+      return 2;
+    }
+    return 0;
   }
 
   if (cmd === 'solve') {
