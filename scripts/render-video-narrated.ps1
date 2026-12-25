@@ -57,7 +57,7 @@ function RenderOrbit([string]$html, [string]$cap, [int]$count, [double]$fromDeg,
   $capq = [uri]::EscapeDataString($cap)
   for ($k = 0; $k -lt $count; $k++) {
     $theta = $fromDeg + ($toDeg - $fromDeg) * $k / [Math]::Max(1, $count - 1)
-    $url = "{0}?ui=0&theta={1:N1}&phi=62&ex=1&r=1.3&cap={2}{3}" -f $uri, $theta, $capq, $extra
+    $url = "{0}?ui=0&theta={1:N1}&phi=60&ex=1&r=1.3&cap={2}{3}" -f $uri, $theta, $capq, $extra
     Grab $url $dir $k "orbit $([int]$theta)deg"
     Write-Progress -Activity "逐帧渲染" -Status "$html · $([int]$theta)°"
   }
@@ -78,9 +78,9 @@ $checkQ = "?text=" + [uri]::EscapeDataString($checkText)
 # ---- 分镜表：每段 = 画面 + 旁白 + 留白 ----
 $segs = @(
   @{ kind = 'card';  html = 'scripts/cards/title.html';    q = '';       audio = 'seg1'; tail = 1.2 },
-  @{ kind = 'orbit'; html = 'out/trace-report.html';       cap = '同一块板 · VCC/GND 各 3A · 0.1mm 网格 · 峰值 200.6℃'; frames = $OrbitFrames; from = 20;  to = 260; extra = '';          audio = 'seg2'; tail = 0.8 },
-  @{ kind = 'orbit'; html = 'out/trace-report.html';       cap = '打开铺铜底图：热是顺着铜走的';           frames = [int]($OrbitFrames / 2); from = 260; to = 330; extra = '&copper=1'; audio = 'seg3'; tail = 0.8 },
-  @{ kind = 'orbit'; html = 'out/thermolens-report.html';  cap = '换一份工况 · 两颗 0603 共 0.18W · 峰值 98.9℃'; frames = $OrbitFrames; from = 20; to = 260; extra = '';   audio = 'seg4'; tail = 0.8 },
+  @{ kind = 'orbit'; html = 'out/trace-report.html';       cap = '同一块板 · VCC/GND 各 3A · 0.1mm 网格 · 峰值 200.6℃'; frames = $OrbitFrames; from = 20;  to = 260; extra = '&mode=overlay&opa=0.6'; audio = 'seg2'; tail = 0.8 },
+  @{ kind = 'orbit'; html = 'out/trace-report.html';       cap = '打开铺铜底图：热是顺着铜走的';           frames = [int]($OrbitFrames / 2); from = 260; to = 330; extra = '&mode=solid&copper=1'; audio = 'seg3'; tail = 0.8 },
+  @{ kind = 'orbit'; html = 'out/thermolens-report.html';  cap = '换一份工况 · 两颗 0603 共 0.18W · 峰值 98.9℃'; frames = $OrbitFrames; from = 20; to = 260; extra = '&mode=ct';   audio = 'seg4'; tail = 0.8 },
   @{ kind = 'card';  html = 'scripts/cards/check.html';    q = $checkQ;   audio = 'seg5'; tail = 1.0 },
   @{ kind = 'card';  html = 'scripts/cards/end.html';      q = '';        audio = 'seg6'; tail = 1.6 }
 )

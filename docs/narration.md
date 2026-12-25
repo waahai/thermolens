@@ -22,5 +22,5 @@ pwsh scripts/render-video-narrated.ps1 -Fps 12 -OrbitFrames 36
 ```
 
 画面里没有一帧是录屏：每帧都是 `out/*-report.html` 在固定 URL 参数
-（`?ui=0&theta=..&phi=56&ex=1.6&r=1.72`，铺铜段再加 `&copper=1`）下用无头 Edge 渲染的截图。
+（`?ui=0&theta=..&phi=60&ex=1&r=1.3&mode=..`，第 2 段 `mode=overlay` 叠加热场、第 3 段 `mode=solid&copper=1` 只留铺铜底图、第 4 段 `mode=ct` 纯场）下用无头 Chrome 渲染的截图。
 种子、参数、代码、数据全在仓库里，谁都能重出一版逐帧一致的片子（除 x264 编码器版本差异）。
