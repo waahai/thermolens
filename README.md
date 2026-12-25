@@ -6,7 +6,7 @@
 > **求解器打底，CT 只是显影方式**：温度场是算出来的有限体积解，不是渲染出来的渐变图。
 > 报告里每一个色块都能追溯到 `field.json` 里的一个数，`field.json` 能追溯到 `.eprj3` 里的铜几何与工况电流。
 
-给一块还没打样的 PCB 算一遍「满载时会烫在哪」：读 `.eprj3` 工程 → 解稳态温度场 → 定位热点 → 给出「加宽哪段、补几个过孔」的建议 → 出一份可旋转、可切片的离线 3D 报告。
+给一块还没打样的 PCB 算一遍「满载时会烫在哪」：读 `.eprj3` 工程 → 解稳态温度场 → 定位热点 → 给出「加宽哪段、补几个过孔」的建议 → 出一份可旋转、可切视角、可叠看铜层的离线 3D 报告。
 
 ![官方示例板 · VCC/GND 各 3A · 0.1mm 网格](docs/ct-3a-trace.png)
 
@@ -182,6 +182,23 @@ CLI 是给人敲的，MCP 是给 Agent 调的。`src/mcp/server.ts` 是一个 **
 npx tsx --test test/mcp.test.ts    # initialize/tools/list + 三个工具的真实回包断言
 ```
 
+## 给 Agent 用：Skill（v0.9）
+
+MCP 给了"手"，Skill 给的是"手法"。`skill/thermolens/` 是一份可直接装进 Agent 的技能包，教它按 `inspect 对账 → 收工况 → solve 验能量账 → explain/report` 的顺序干活，并把它管住：
+
+| 技能里写死的红线 | 防的是什么 |
+| --- | --- |
+| 温度只能来自求解器 | 模型自己估一个 "大约 90℃" |
+| 每次报温度必须带网格、环境温度、h、能量残差 | 报一个孤立数字，别人无法复核 |
+| 不许替用户编功耗 | 拿"假设每颗 0.5W"当事实算出吓人的数 |
+| 缺工况就问，缺走线电流就别算焦耳热 | 静默补默认值 |
+
+目录里两个文件：`SKILL.md`（四步流程、怎么念结果、五条常见故障对照）与 `reference.md`（口径表、IPC-2221 反解公式、六个解析坑、复现命令）。装法：把 `skill/thermolens` 整个目录放进客户端的 skills 目录即可，`description` 里写了触发条件（"这块板会不会太烫""3A 走线够不够宽""热点在哪"）。
+
+技能里还钉了一条**回答范式**：给数 + 给口径 + 给对比基准（器件耐温）。示例：
+
+> 这块板在 25℃、自然对流下，两颗 0603 一共 0.18W：最高 98.9℃（在 Res_0603 上），均温 56.1℃，残差 0.000%。0.2mm 网格，加密到 0.1mm 是 104.2℃。对 0603 电阻（一般 125℃ 以上才有事）不算危险。但 VCC/GND 走 3A 时峰值 196.4℃、热点全在 10mil 的 GND 上——按 IPC-2221 要 54mil。
+
 ## 三个可运行案例
 
 | 案例 | 干什么 | 一条命令 |
@@ -205,7 +222,7 @@ npx tsx --test test/mcp.test.ts    # initialize/tools/list + 三个工具的真�
 | v0.6 | 离线 3D 报告（单文件 HTML） | ✅ |
 | v0.7 | 演示视频（同一份 HTML 逐帧渲染 + ffmpeg） | ✅ |
 | v0.8 | MCP Server（`inspect_project` / `solve_thermal` / `explain_hotspots` / `make_report`） | ✅ |
-| v0.9 | Agent Skill（把"先 inspect 对账、再 solve、最后 explain"的用法写成技能，随仓库发） | ⬜ |
+| v0.9 | Agent Skill（四步流程 + 红线 + 故障对照，见 `skill/thermolens/`） | ✅ |
 
 目标验收标准见 [ACCEPTANCE.md](./ACCEPTANCE.md)。
 
@@ -252,6 +269,7 @@ src/report/advise.ts   IPC-2221 载流处置建议
 src/report/html.ts     单文件离线 3D 热 CT
 src/mcp/server.ts      MCP server（stdio JSON-RPC，四个工具）
 src/cli.ts             命令行入口
+skill/thermolens/      给 Agent 的技能包：四步流程 + 红线 + 故障对照 + 口径参考
 test/                  解析解对账、能量账、复现性、MCP 冒烟（11 条）
 .mcp.json              给 Claude Code / Cursor 的接入样例
 vendor/three.min.js    three.js 0.147（MIT）离线副本，构建时内联
