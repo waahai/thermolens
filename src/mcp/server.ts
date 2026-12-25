@@ -67,6 +67,12 @@ const SCENARIO_PROPS = {
       required: ['net', 'currentA'],
     },
   },
+  throughThickness: {
+    type: 'string',
+    enum: ['lumped', 'series'],
+    description:
+      '面外口径：lumped（默认，整板一个温度节点）或 series（把半板厚 FR4 的串联热阻折进 h，峰值通常高 1~3%）',
+  },
 };
 
 const TOOLS: ToolDef[] = [
@@ -79,7 +85,7 @@ const TOOLS: ToolDef[] = [
   {
     name: 'solve_thermal',
     description:
-      '解一次板级稳态温度场（2D 面场 + 厚度方向串联热阻；焊盘按器件位姿入栅格，走线按真实截面算焦耳热）。返回最高/均/最低温、能量账、热点表与 IPC-2221 处置建议。',
+      '解一次板级稳态温度场（2D 面场 + 面外热阻口径可选，默认集总、可切串联；焊盘按器件位姿入栅格，走线按真实截面算焦耳热）。返回最高/均/最低温、能量账、热点表与 IPC-2221 处置建议。',
     inputSchema: {
       type: 'object',
       properties: { ...SCENARIO_PROPS },
@@ -124,12 +130,14 @@ function pcbFileOf(projectPath: string): string {
 function scenarioFrom(args: Json, baseName: string): Scenario {
   const parts = Array.isArray(args.parts) ? (args.parts as Json[]) : [];
   const traces = Array.isArray(args.traces) ? (args.traces as Json[]) : [];
+  const axial = args.throughThickness === 'series' ? 'series' : 'lumped';
   return {
     ...DEFAULT_SCENARIO,
     name: baseName,
     ambientC: num(args.ambientC, DEFAULT_SCENARIO.ambientC),
     hTop: num(args.hTop, DEFAULT_SCENARIO.hTop),
     hBot: num(args.hBot, DEFAULT_SCENARIO.hBot),
+    throughThickness: axial,
     parts: parts.map((p) => ({
       ref: String(p.ref),
       powerW: Number(p.powerW),
@@ -185,7 +193,14 @@ function toolSolve(args: Json) {
   const { grid, sc, r, advice } = runSolve(args);
   return {
     grid: { nx: r.raster.nx, ny: r.raster.ny, stepMm: grid },
-    board: { thicknessMm: round(r.build.boardThicknessMm, 4), copperThicknessMm: round(r.build.copperThicknessMm, 4) },
+    board: {
+      thicknessMm: round(r.build.boardThicknessMm, 4),
+      copperThicknessMm: round(r.build.copperThicknessMm, 4),
+      throughThickness: r.build.throughThickness,
+      hEffTop: round(r.build.hEffTop, 3),
+      hEffBot: round(r.build.hEffBot, 3),
+      rZetaM2KPerW: round(r.build.rZetaM2KPerW, 8),
+    },
     stats: {
       minC: round(r.stats.minC, 2),
       meanC: round(r.stats.meanC, 2),
@@ -243,7 +258,7 @@ function toolExplain(args: Json) {
     lines.push('工况里没有电流，所以没有走线载流建议；若要问载流能力，请在 traces 里给网络电流。');
   }
   lines.push(
-    `口径：2D 面场解 + 厚度方向串联热阻，${r.raster.stepMm}mm 网格；能量残差 ${(r.fvm.balance.relativeResidual * 100).toFixed(4)}%。`,
+    `口径：2D 面场解 + 面外${r.build.throughThickness === 'series' ? `串联热阻（R''=${(r.build.rZetaM2KPerW * 1e3).toFixed(2)}e-3，h_eff ${r.build.hEffTop.toFixed(1)}）` : '集总（忽略面外温差）'}，${r.raster.stepMm}mm 网格；能量残差 ${(r.fvm.balance.relativeResidual * 100).toFixed(4)}%。`,
   );
   return { text: lines.join('\n'), stats: { maxC: round(r.stats.maxC, 2), meanC: round(r.stats.meanC, 2) } };
 }

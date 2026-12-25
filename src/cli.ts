@@ -192,6 +192,14 @@ function printSolve(r: SolveResult, sc: Scenario, outPath?: string): void {
     `边界       环境 ${sc.ambientC}℃ · 对流 ${sc.hTop}/${sc.hBot} W/(m²·K) · ` +
       `k_FR4 ${sc.kFr4} / k_Cu ${sc.kCu} W/(m·K)`,
   );
+  if (b.throughThickness === 'series') {
+    console.log(
+      `面外       串联热阻 R''=${(b.rZetaM2KPerW * 1e3).toFixed(3)}e-3 K·m²/W（半板厚 FR4）· ` +
+        `等效对流 ${b.hEffTop.toFixed(2)}/${b.hEffBot.toFixed(2)} W/(m²·K)`,
+    );
+  } else {
+    console.log(`面外       集总（整板一个温度节点，忽略面外温差；加 --axial series 可看偏差）`);
+  }
   const devicePower = b.sources.reduce((s, x) => s + x.powerW, 0);
   console.log(
     `功耗       器件 ${devicePower.toFixed(3)}W + 走线 ${b.traceJouleW.toFixed(3)}W = ` +
@@ -272,12 +280,21 @@ function main(argv: string[]): number {
     return token.includes('=') ? token.slice(token.indexOf('=') + 1) : rest[k + 1];
   };
 
+  const axial = optValue('--axial');
+  if (axial && axial !== 'lumped' && axial !== 'series') {
+    console.error(`--axial 只接受 lumped 或 series，收到：${axial}\n`);
+    return 1;
+  }
+  const withAxial = (s: Scenario): Scenario =>
+    axial ? { ...s, throughThickness: axial as 'lumped' | 'series' } : s;
+
   const target = rest.find(
     (a, i) =>
       !a.startsWith('--') &&
       i !== gridSkipIndex &&
       i !== optSkipIndex('--scenario') &&
-      i !== optSkipIndex('--out'),
+      i !== optSkipIndex('--out') &&
+      i !== optSkipIndex('--axial'),
   );
 
   if (cmd !== 'inspect' && cmd !== 'raster' && cmd !== 'solve' && cmd !== 'report' && cmd !== 'check') {
@@ -299,7 +316,7 @@ function main(argv: string[]): number {
     }
     let sc;
     try {
-      sc = loadScenario(scenarioPath);
+      sc = withAxial(loadScenario(scenarioPath));
     } catch (e) {
       console.error(`工况文件读不了：${(e as Error).message}`);
       return 1;
@@ -328,7 +345,7 @@ function main(argv: string[]): number {
     const outPath = optValue('--out') ?? join('out', 'thermolens-report.html');
     let sc;
     try {
-      sc = loadScenario(scenarioPath);
+      sc = withAxial(loadScenario(scenarioPath));
     } catch (e) {
       console.error(`工况文件读不了：${(e as Error).message}`);
       return 1;
@@ -371,7 +388,7 @@ function main(argv: string[]): number {
     const outPath = optValue('--out');
     let sc;
     try {
-      sc = loadScenario(scenarioPath);
+      sc = withAxial(loadScenario(scenarioPath));
     } catch (e) {
       console.error(`工况文件读不了：${(e as Error).message}`);
       return 1;

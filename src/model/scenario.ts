@@ -35,6 +35,14 @@ export interface Scenario {
   traces?: { net: string; currentA: number }[];
   /** 固定温度点（℃）：把某处钉死，例如接插件焊在大铜排上 */
   fixedC?: { xMm: number; yMm: number; tempC: number; radiusMm?: number }[];
+  /**
+   * 厚度方向怎么处理（这是 2D 模型唯一"缺一层"的地方）：
+   *  - `lumped`（默认）：整块板当成一个温度节点，面外温差忽略。快，但底层散热被高估——
+   *    1.6mm FR4 的面外热阻 2.67e-3 K·m²/W 相当于 1/h 的 6%，热点处温升会被低估同等量级。
+   *  - `series`：把半板厚的 FR4 串联热阻折进上下表面换热（h_eff = 1/(1/h + t/2/k_FR4)），
+   *    也就是"板中面节点 + 两侧面外热阻"。更接近真板，代价是热阻与网格无关、不随铜占比变化。
+   */
+  throughThickness?: 'lumped' | 'series';
 }
 
 export const DEFAULT_SCENARIO: Omit<Scenario, 'name' | 'parts'> = {
@@ -43,6 +51,7 @@ export const DEFAULT_SCENARIO: Omit<Scenario, 'name' | 'parts'> = {
   hBot: 12,
   kFr4: 0.3,
   kCu: 390,
+  throughThickness: 'lumped',
 };
 
 export function loadScenario(path: string): Scenario {

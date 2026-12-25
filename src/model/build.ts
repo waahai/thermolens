@@ -31,6 +31,12 @@ export interface BuildResult {
   sources: SourcePlacement[];
   /** 走线焦耳热合计（W） */
   traceJouleW: number;
+  /** 厚度方向口径，以及折算后的上下表面等效换热系数 */
+  throughThickness: 'lumped' | 'series';
+  hEffTop: number;
+  hEffBot: number;
+  /** series 口径下的面外串联热阻（K·m²/W，半板厚） */
+  rZetaM2KPerW: number;
   warnings: string[];
 }
 
@@ -85,6 +91,24 @@ export function buildThermalInput(
     const kCond =
       (fTop[i] + fBot[i]) * cuM * sc.kCu + boardM * sc.kFr4;
     kInPlane[i] = kCond / boardM;
+  }
+
+  // ---- 2b. 厚度方向：lumped（整板一个节点）还是 series（板中面节点 + 两侧面外热阻）
+  //      面外热阻 R'' = (t_board/2)/k_FR4，串在 h 前面：h_eff = 1/(1/h + R'')。
+  //      1.6mm 板、k=0.3 时 R''=2.67e-3 K·m²/W，对 h=12 相当于 6% 的散热损失——
+  //      量级不大但不能假装没有，所以做成可选口径，两种都跑一遍就把偏差暴露出来。
+  const throughThickness = sc.throughThickness ?? 'lumped';
+  let hEffTop = sc.hTop;
+  let hEffBot = sc.hBot;
+  let rZetaM2KPerW = 0;
+  if (throughThickness === 'series') {
+    rZetaM2KPerW = boardM / 2 / sc.kFr4;
+    hEffTop = 1 / (1 / sc.hTop + rZetaM2KPerW);
+    hEffBot = 1 / (1 / sc.hBot + rZetaM2KPerW);
+    warnings.push(
+      `厚度方向按串联热阻：R''=${(rZetaM2KPerW * 1e3).toFixed(3)}e-3 K·m²/W，` +
+        `h ${sc.hTop}→${hEffTop.toFixed(2)} / ${sc.hBot}→${hEffBot.toFixed(2)} W/(m²·K)`,
+    );
   }
 
   const qVol = new Float64Array(n);
@@ -238,8 +262,8 @@ export function buildThermalInput(
       kInPlane,
       thickness,
       qVol,
-      hTop: sc.hTop,
-      hBot: sc.hBot,
+      hTop: hEffTop,
+      hBot: hEffBot,
       ambientC: sc.ambientC,
       dirichlet,
     },
@@ -247,6 +271,10 @@ export function buildThermalInput(
     copperThicknessMm,
     sources,
     traceJouleW,
+    throughThickness,
+    hEffTop,
+    hEffBot,
+    rZetaM2KPerW,
     warnings,
   };
 }

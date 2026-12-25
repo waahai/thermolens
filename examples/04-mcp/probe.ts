@@ -4,7 +4,8 @@
  * 不连任何客户端，直接把四条 JSON-RPC 消息写进 server 的 stdin，
  * 把 stdout 的回包原样打出来——用来证明"Agent 能调的接口"是真的能调。
  *
- *   npx tsx examples/04-mcp/probe.ts
+ *   npx tsx examples/04-mcp/probe.ts            # 默认集总口径
+ *   npx tsx examples/04-mcp/probe.ts series     # 面外串联热阻（峰值通常高 1~3%）
  */
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -13,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '../..');
+const axial = process.argv[2] === 'series' ? 'series' : 'lumped';
 
 const requests = [
   { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } },
@@ -31,6 +33,7 @@ const requests = [
       name: 'explain_hotspots',
       arguments: {
         projectPath: 'examples/03-real-board',
+        throughThickness: axial,
         traces: [
           { net: 'VCC', currentA: 3 },
           { net: 'GND', currentA: 3 },
