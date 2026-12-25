@@ -15,6 +15,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { FieldFile } from '../model/field.js';
+import type { PartBox } from './parts.js';
 
 export interface ReportMeta {
   /** 工程文件路径（相对或绝对，写进标题栏） */
@@ -27,9 +28,9 @@ export interface ReportMeta {
   advice?: string[];
   /**
    * 板上**全部**器件（含这次没发热的）：报告拿它把板子画满。
-   * 坐标 mm、原点与 field.grid 一致；name 只用于估个头形状，不参与计算。
+   * 尺寸来自焊盘包络，形状按封装族（见 report/parts.ts）。
    */
-  parts?: { xMm: number; yMm: number; angle: number; name: string; areaMm2: number; powerW: number }[];
+  parts?: PartBox[];
 }
 
 const THREE_PATH = fileURLToPath(new URL('../../vendor/three.min.js', import.meta.url));
@@ -447,14 +448,24 @@ const D = ${JSON.stringify(payload)};
   copperPlane.visible = false;
   scene.add(copperPlane);
 
-  // ---- 器件：按焊盘面积估体块 + 金色焊盘 + 白色丝印外框（尺寸是估的，位置是真的）
+  // ---- 器件：形状按封装族画标准件，尺寸量自焊盘包络（工程文件里没有 3D 模型，也没有器件高度）
   const parts = new THREE.Group();
   scene.add(parts);
 
+  const M = (hex, rough, metal, envI) => {
+    const m = new THREE.MeshStandardMaterial({ color: C(hex), roughness: rough, metalness: metal || 0 });
+    m.envMapIntensity = envI === undefined ? 0.5 : envI; // 器件不抢镜：反射压低，免得金属壳过曝成白块
+    return m;
+  };
   const MAT = {
-    body: new THREE.MeshStandardMaterial({ color: C(0xb9bdc4), roughness: 0.62, metalness: 0.04 }),
-    end: new THREE.MeshStandardMaterial({ color: C(0xdde1e7), roughness: 0.42, metalness: 0.35 }),
-    gold: new THREE.MeshStandardMaterial({ color: C(0xd3a54a), roughness: 0.26, metalness: 0.92 }),
+    mold: M(0x24272d, 0.62),        // 黑塑封 IC
+    ceramic: M(0xa9855c, 0.74),     // 瓷介电容体
+    resistive: M(0x2b2d32, 0.66),   // 电阻体
+    metal: M(0x8f979f, 0.5, 0.35, 0.42), // 金属壳 / 屏蔽罩
+    tin: M(0xc8ced6, 0.3, 0.75, 0.4),    // 镀锡引脚、端头
+    gold: M(0xc79a44, 0.3, 0.72, 0.45),  // 金焊盘
+    plastic: M(0xe3e6ea, 0.62),     // 白塑壳座子
+    blackPlastic: M(0x1b1d21, 0.72),
     silk: new THREE.LineBasicMaterial({ color: C(0xeef3f9), transparent: true, opacity: 0.5 }),
   };
 
@@ -466,27 +477,159 @@ const D = ${JSON.stringify(payload)};
     }
   }
 
-  // 器件外形：只按封装名与焊盘面积估（工程文件里没有器件高度，估的可复现）
-  function partDims(area, name) {
-    const a = Math.max(area || 0.6, 0.2);
-    const n = String(name || '').toLowerCase();
-    let bw = Math.max(0.7, 2 * Math.sqrt(a / Math.PI) * 1.35);
-    let h2 = 0.5, aspect = 0.62;
-    if (/conn|header|usb|hdmi|rj45|screw|dc-?jack|端子|排针|座/.test(n)) { h2 = Math.max(2.2, Math.sqrt(a) * 0.5); aspect = 0.5; }
-    else if (/sop|soic|qfn|qfp|bga|sot|dfn|mcu|esp|stm/.test(n)) { h2 = 1.0; aspect = 0.9; bw *= 1.1; }
-    else if (/crystal|xtal|inductor|电感|power_?ind/.test(n)) { h2 = 0.95; aspect = 0.9; }
-    else if (/electrolytic|cap_?al|铝电解/.test(n)) { h2 = Math.max(2.6, bw * 1.6); aspect = 1; }
-    return { bw, bh: bw * aspect, h2 };
+  function box(g, sx, sy, sz, mat, x, y, z) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat);
+    m.position.set(x || 0, y, z || 0);
+    m.castShadow = true;
+    g.add(m);
+    return m;
   }
+  function cyl(g, r, hgt, mat, x, y, z, seg) {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, hgt, seg || 20), mat);
+    m.position.set(x || 0, y || 0, z || 0);
+    m.castShadow = true;
+    g.add(m);
+    return m;
+  }
+
+  // 每种封装一个画法。约定：span 沿本地 X（引脚之间最长的那个方向），rowLen 沿 Z。
+  function drawChip(g, span, row, hgt, p) {
+    const isCap = /cap|电容/i.test(p.name || '');
+    box(g, span * 0.6, hgt, row * 0.88, isCap ? MAT.ceramic : MAT.resistive, 0, hgt / 2, 0);
+    for (const s of [-1, 1]) {
+      box(g, span * 0.24, hgt * 0.98, row * 0.9, MAT.tin, s * span * 0.38, hgt / 2, 0);
+      box(g, span * 0.26, 0.02, row * 0.96, MAT.gold, s * span * 0.33, 0.012, 0);
+    }
+  }
+
+  function drawLed(g, span, row, hgt, p) {
+    box(g, span * 0.62, hgt * 0.7, row * 0.8, MAT.ceramic, 0, hgt * 0.35, 0);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(Math.min(span, row) * 0.34, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2), M(0xf1f4f8, 0.3));
+    dome.position.set(0, hgt * 0.7, 0);
+    dome.castShadow = true;
+    g.add(dome);
+    for (const s of [-1, 1]) box(g, span * 0.3, 0.02, row * 0.95, MAT.gold, s * span * 0.34, 0.012, 0);
+  }
+
+  function drawSot(g, span, row, hgt, p) {
+    box(g, span * 0.56, hgt, row * 0.8, MAT.mold, 0, hgt / 2, 0);
+    const pinH = Math.max(0.1, hgt * 0.12);
+    const pinD = span * 0.22;
+    for (const s of [-1, 1]) {
+      for (const t of [-0.28, 0.28]) {
+        if (s < 0 && t > 0) continue; // SOT-23 三脚：两个在一侧，一个在另一侧中间
+        box(g, pinD, pinH, row * 0.22, MAT.tin, s * span * 0.4, pinH / 2 + 0.01, t * row);
+      }
+    }
+    box(g, pinD, pinH, row * 0.22, MAT.tin, -span * 0.4, pinH / 2 + 0.01, 0);
+  }
+
+  function drawIc(g, span, row, hgt, p) {
+    box(g, span * 0.6, hgt, row * 0.86, MAT.mold, 0, hgt / 2, 0);
+    const qfp = p.kind === 'qfp';
+    const pinH = Math.max(0.1, hgt * 0.16);
+    if (p.kind === 'qfn') {
+      // 无引脚封装：本体压得低，四周只露一截焊盘，拐角切一角当一脚标记
+      const per = Math.max(2, Math.round(p.pads / 4));
+      for (const s of [-1, 1]) {
+        for (let i = 0; i < per; i++) {
+          const t = per === 1 ? 0 : (i / (per - 1) - 0.5) * 0.82;
+          box(g, span * 0.12, 0.015, row * 0.05, MAT.tin, s * span * 0.34, 0.008, t * row);
+          box(g, span * 0.05, 0.015, row * 0.12, MAT.tin, t * span, 0.008, s * row * 0.34);
+        }
+      }
+      return;
+    }
+    if (qfp) {
+      const per = Math.max(2, Math.round(p.pads / 4));
+      for (const s of [-1, 1]) {
+        for (let i = 0; i < per; i++) {
+          const t = per === 1 ? 0 : (i / (per - 1) - 0.5) * 0.86;
+          box(g, span * 0.16, pinH, row * 0.055, MAT.tin, s * span * 0.46, pinH / 2 + 0.01, t * row);
+          box(g, span * 0.055, pinH, row * 0.16, MAT.tin, t * span, pinH / 2 + 0.01, s * row * 0.46);
+        }
+      }
+    } else {
+      const per = Math.max(1, Math.round(p.pads / 2));
+      for (const s of [-1, 1]) {
+        for (let i = 0; i < per; i++) {
+          const t = per === 1 ? 0 : (i / (per - 1) - 0.5) * 0.84;
+          box(g, span * 0.26, pinH, row * 0.06, MAT.tin, s * span * 0.4, pinH / 2 + 0.01, t * row);
+        }
+      }
+    }
+    // 一引脚标记
+    cyl(g, Math.min(span, row) * 0.055, 0.02, MAT.tin, -span * 0.22, hgt + 0.011, -row * 0.32, 14);
+  }
+
+  function drawElectrolytic(g, span, row, hgt, p) {
+    const r = Math.min(span, row) * 0.46;
+    cyl(g, r, hgt * 0.92, MAT.metal, 0, hgt * 0.46, 0, 28);
+    cyl(g, r * 0.94, 0.06, M(0x9aa3ab, 0.4, 0.7), 0, hgt * 0.93, 0, 28);
+    // 极性色带
+    const stripe = box(g, r * 0.5, hgt * 0.9, r * 0.16, M(0x2f3a52, 0.7), -r * 0.62, hgt * 0.46, 0);
+    stripe.castShadow = false;
+    for (const s of [-1, 1]) box(g, span * 0.34, 0.02, row * 0.55, MAT.gold, s * span * 0.36, 0.012, 0);
+  }
+
+  function drawCrystal(g, span, row, hgt, p) {
+    box(g, span * 0.8, hgt * 0.9, row * 0.66, MAT.metal, 0, hgt * 0.45, 0);
+    box(g, span * 0.62, hgt * 0.22, row * 0.5, M(0xa8b0b8, 0.28, 0.9), 0, hgt * 0.9, 0);
+    for (const s of [-1, 1]) box(g, span * 0.26, 0.02, row * 0.9, MAT.gold, s * span * 0.37, 0.012, 0);
+  }
+
+  function drawHeader(g, span, row, hgt, p) {
+    const barW = Math.max(row * 0.9, 2.2);
+    box(g, span, hgt * 0.82, barW, MAT.blackPlastic, 0, hgt * 0.41, 0);
+    const n = Math.max(1, p.pads);
+    for (let i = 0; i < n; i++) {
+      const t = n === 1 ? 0 : (i / (n - 1) - 0.5);
+      box(g, span / (n + 1) * 0.5, hgt * 0.94, span / (n + 1) * 0.5, MAT.gold, t * span * 0.86, hgt * 0.47, 0);
+    }
+  }
+
+  function drawConnector(g, span, row, hgt, p) {
+    const isMetal = /usb|hdmi|rj45|type-?c|dc-?jack/i.test(p.name || '');
+    box(g, span * 0.94, hgt, row * 0.94, isMetal ? MAT.metal : MAT.plastic, 0, hgt / 2, 0);
+    // 开口
+    box(g, span * 0.5, hgt * 0.42, row * 0.62, MAT.blackPlastic, -span * 0.12, hgt * 0.52, 0);
+    for (const s of [-1, 1]) box(g, span * 0.2, 0.02, row * 0.7, MAT.gold, s * span * 0.28, 0.012, 0);
+  }
+
+  function drawSwitch(g, span, row, hgt, p) {
+    box(g, span * 0.86, hgt * 0.6, row * 0.86, MAT.blackPlastic, 0, hgt * 0.3, 0);
+    cyl(g, Math.min(span, row) * 0.2, hgt * 0.4, M(0xc9ced4, 0.5), 0, hgt * 0.8, 0, 20);
+  }
+
+  function drawModule(g, span, row, hgt, p) {
+    box(g, span * 0.96, hgt * 0.9, row * 0.96, MAT.metal, 0, hgt * 0.45, 0);
+    box(g, span * 0.9, hgt * 0.12, row * 0.9, M(0xa2aab2, 0.32, 0.9), 0, hgt * 0.9, 0);
+  }
+
+  function drawRound(g, span, row, hgt, p) {
+    cyl(g, Math.min(span, row) * 0.45, hgt, MAT.blackPlastic, 0, hgt / 2, 0, 28);
+    cyl(g, Math.min(span, row) * 0.18, hgt * 0.12, MAT.tin, 0, hgt + 0.006, 0, 16);
+  }
+
+  const DRAW = {
+    chip: drawChip, led: drawLed, sot: drawSot, soic: drawIc, qfn: drawIc, qfp: drawIc,
+    electrolytic: drawElectrolytic, crystal: drawCrystal, header: drawHeader,
+    connector: drawConnector, switch: drawSwitch, module: drawModule, round: drawRound,
+  };
 
   function buildParts() {
     disposeGroup(parts);
     const list = (D.parts && D.parts.length)
       ? D.parts
-      : sources.map((s) => ({ xMm: s.xMm, yMm: s.yMm, angle: 0, name: '', areaMm2: s.areaMm2, powerW: s.powerW }));
+      : sources.map((s) => ({
+          xMm: s.xMm, yMm: s.yMm, angle: 0, name: '', kind: 'chip',
+          wMm: 1.4, hMm: 0.8, heightMm: 0.5, oxMm: 0, ozMm: 0, pads: 2, powerW: s.powerW,
+        }));
     for (const p of list) {
       if (!isFinite(p.xMm) || !isFinite(p.yMm)) continue;
-      const dim = partDims(p.areaMm2, p.name);
+      const span = Math.max(p.wMm, p.hMm) || 1.4;
+      const rowLen = Math.min(p.wMm, p.hMm) || 0.8;
+      const hgt = p.heightMm || 0.6;
       const cx = p.xMm - grid.originXmm - w / 2;
       const cz = p.yMm - grid.originYmm - h / 2;
       const gx = Math.round((p.xMm - grid.originXmm) / step - 0.5);
@@ -498,33 +641,24 @@ const D = ${JSON.stringify(payload)};
       g.rotation.y = -(Number(p.angle) || 0) * Math.PI / 180;
       parts.add(g);
 
-      const body = new THREE.Mesh(new THREE.BoxGeometry(dim.bw, dim.h2, dim.bh), MAT.body);
-      body.position.y = dim.h2 / 2;
-      body.castShadow = true;
-      g.add(body);
+      // 包络若是竖的（w<h），把内部几何转 90°，画法就永远按"span 沿 X"写
+      const inner = new THREE.Group();
+      inner.rotation.y = p.wMm >= p.hMm ? 0 : Math.PI / 2;
+      inner.position.set(-(p.oxMm || 0), 0, -(p.ozMm || 0));
+      g.add(inner);
 
-      // 端头（电阻/电容的金属电极）
-      for (const sx of [-1, 1]) {
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(dim.bw * 0.18, dim.h2 * 0.94, dim.bh * 1.02), MAT.end);
-        cap.position.set(sx * dim.bw * 0.41, dim.h2 / 2, 0);
-        cap.castShadow = true;
-        g.add(cap);
+      (DRAW[p.kind] || drawChip)(inner, span, rowLen, hgt, p);
+
+      // 丝印外框：小器件才画，大件周围一圈线会像围栏
+      if (span < 6) {
+        const ex = span * 0.5 + span * 0.1, ez = rowLen * 0.5 + span * 0.1;
+        g.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(-ex, 0.014, -ez),
+          new THREE.Vector3(ex, 0.014, -ez),
+          new THREE.Vector3(ex, 0.014, ez),
+          new THREE.Vector3(-ex, 0.014, ez),
+        ]), MAT.silk));
       }
-      // 焊盘：贴板面，金色
-      for (const sx of [-1, 1]) {
-        const pad = new THREE.Mesh(new THREE.BoxGeometry(dim.bw * 0.34, 0.02, dim.bh * 1.1), MAT.gold);
-        pad.position.set(sx * dim.bw * 0.46, 0.008, 0);
-        g.add(pad);
-      }
-      // 丝印外框：白色细线，真板上器件周围那一圈
-      const m = dim.bw * 0.12;
-      const ex = dim.bw * 0.72 + m, ez = dim.bh * 0.72 + m;
-      g.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(-ex, 0.012, -ez),
-        new THREE.Vector3(ex, 0.012, -ez),
-        new THREE.Vector3(ex, 0.012, ez),
-        new THREE.Vector3(-ex, 0.012, ez),
-      ]), MAT.silk));
     }
   }
 

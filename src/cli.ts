@@ -16,6 +16,7 @@ import { loadScenario, type Scenario } from './model/scenario.js';
 import { solveBoard, type SolveResult } from './model/solve.js';
 import { buildFieldFile, writeFieldFile } from './model/field.js';
 import { buildReportHtml } from './report/html.js';
+import { describeParts } from './report/parts.js';
 import { runChecks, printChecks } from './report/check.js';
 import { adviseTraces, formatAdvice } from './report/advise.js';
 import { analyzeVias, fmtPct, type ViaReport } from './report/via.js';
@@ -427,15 +428,8 @@ function main(argv: string[]): number {
         sourceFile: file,
         clipP99: rest.includes('--clip-p99'),
         advice,
-        // 板上所有器件都画出来（不只是这次发热的），否则板子看起来是空的
-        parts: r.model.components.map((c) => ({
-          xMm: c.xMil * MIL_TO_MM,
-          yMm: c.yMil * MIL_TO_MM,
-          angle: c.angle,
-          name: c.deviceName,
-          areaMm2: c.padAreaMm2 ?? 1,
-          powerW: sc.parts.find((p) => p.ref === c.id)?.powerW ?? 0,
-        })),
+        // 板上所有器件都画出来（不只是这次发热的），外形按封装族画标准件
+        parts: describeParts(r.model, new Map(sc.parts.map((p) => [p.ref, p.powerW]))),
       });
       mkdirSync(dirname(outPath), { recursive: true });
       writeFileSync(outPath, html, 'utf8');

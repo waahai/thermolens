@@ -1,6 +1,6 @@
 {
   "name": "thermolens",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "给 PCB 拍一张热 CT：EasyEDA Pro .eprj3 工程的板级稳态温度场求解与离线 3D 报告",
   "type": "module",
   "bin": {
