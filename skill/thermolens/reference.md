@@ -63,6 +63,7 @@ I = 0.048 \cdot \Delta T^{0.44} \cdot A^{0.725}
 npx tsx examples/01-bar-1d/verify.ts                                   # 一维对闭式解，收敛阶 2.00
 npx tsx src/cli.ts check examples/03-real-board --scenario examples/02-trace-current/scenario.json --grid 0.2
 npx tsx src/cli.ts report examples/03-real-board --scenario examples/03-real-board/scenario.json --grid 0.2
+npx tsx src/cli.ts vias  examples/03-real-board --scenario examples/03-real-board/scenario.json --grid 0.2   # 过孔 what-if（给上界）
 npx tsx examples/04-mcp/probe.ts                                       # MCP 四条消息的真实回包
-npx tsx --test test/*.test.ts                                          # 11 条（含 MCP 冒烟）
+npx tsx --test test/*.test.ts                                          # 15 条（含 MCP 冒烟与过孔判据）
 ```

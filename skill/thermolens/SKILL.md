@@ -21,8 +21,8 @@ description: 给 PCB 算板级稳态温度场、定位热点、出离线 3D 热 
 
 | 场景 | 入口 |
 | --- | --- |
-| 已接 MCP | 工具 `inspect_project` / `solve_thermal` / `explain_hotspots` / `make_report` |
-| 只有命令行 | `npx tsx src/cli.ts inspect\|raster\|solve\|check\|report ...` |
+| 已接 MCP | 工具 `inspect_project` / `solve_thermal` / `explain_hotspots` / `make_report` / `via_whatif` |
+| 只有命令行 | `npx tsx src/cli.ts inspect\|raster\|solve\|check\|report\|vias ...` |
 
 MCP 接入配置（放在项目根 `.mcp.json`）：
 
@@ -67,6 +67,7 @@ MCP 接入配置（放在项目根 `.mcp.json`）：
 - 念结果时用 `explain_hotspots` 的文本，别自己重写数字。
 - 用户要看图/要给别人看，就跑 `make_report` 出单文件 HTML（three.js 内联，断网可开）。
 - 用户问"该怎么改"，用 `advice`：IPC-2221 外层 `I = 0.048·ΔT^0.44·A^0.725`（A 单位 mil²）反解的所需线宽，外加加宽/换铜厚/双面并联/沿网络铺铜四类处置。
+- 用户问"要不要打过孔"，用 `via_whatif`。**它给的是上界，不许把上界说成预测值**；对侧没铜时会判 `no-bottom-copper`——这时候正确答案是"先铺铜"，不是"打过孔"。
 
 ## 怎么念结果
 

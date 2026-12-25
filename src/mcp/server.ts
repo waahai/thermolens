@@ -22,6 +22,7 @@ import { buildFieldFile } from '../model/field.js';
 import { DEFAULT_SCENARIO, type Scenario } from '../model/scenario.js';
 import { buildReportHtml } from '../report/html.js';
 import { adviseTraces } from '../report/advise.js';
+import { analyzeVias, type ViaReport } from '../report/via.js';
 
 const SERVER_INFO = { name: 'thermolens', version: '0.8.0' };
 const PROTOCOL_VERSION = '2024-11-05';
@@ -111,6 +112,21 @@ const TOOLS: ToolDef[] = [
       properties: {
         ...SCENARIO_PROPS,
         outPath: { type: 'string', description: '输出路径，默认 out/thermolens-report.html' },
+      },
+      required: ['projectPath'],
+    },
+  },
+  {
+    name: 'via_whatif',
+    description:
+      '散热过孔 what-if：给热点处加 N 个过孔能救多少温度。返回的是**上界**（被 series−lumped 的实测差卡住），并先检查对侧有没有铜——没铜会直接告你"先铺铜，过孔无意义"。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...SCENARIO_PROPS,
+        count: { type: 'number', description: '每个热点放几个过孔，默认 4' },
+        drillMm: { type: 'number', description: '过孔钻孔直径 mm，默认 0.3（按整孔铜填满算）' },
+        topN: { type: 'number', description: '看前几个热点，默认 3' },
       },
       required: ['projectPath'],
     },
@@ -263,6 +279,32 @@ function toolExplain(args: Json) {
   return { text: lines.join('\n'), stats: { maxC: round(r.stats.maxC, 2), meanC: round(r.stats.meanC, 2) } };
 }
 
+function toolVias(args: Json) {
+  const file = pcbFileOf(String(args.projectPath));
+  const sc = scenarioFrom(args, 'MCP 工况');
+  const rep: ViaReport = analyzeVias(file, sc, num(args.gridMm, 0.2), {
+    count: num(args.count, 4),
+    drillMm: num(args.drillMm, 0.3),
+    topN: num(args.topN, 3),
+  });
+  const tag: Record<ViaReport['rows'][number]['verdict'], string> = {
+    'no-bottom-copper': '先铺铜',
+    negligible: '不值得',
+    'worth-it': '可以加',
+  };
+  const lines = rep.rows.map(
+    (r) =>
+      `#${r.rank} ${r.tempSeriesC.toFixed(1)}℃ · 面外上界 ${r.capK.toFixed(2)}K · ` +
+      `对侧铜 ${(r.farSideCoverage * 100).toFixed(1)}% · 可期 ${r.recoverableK.toFixed(2)}K · ${tag[r.verdict]}`,
+  );
+  if (!lines.length) {
+    lines.push('这个工况下没有热点（板子没热起来）。先在 parts / traces 里给出功耗或电流，再看过孔收益。');
+  }
+  lines.push(`全板可期最大降幅 ${rep.bestRecoverableK.toFixed(2)}K（上界，不是预测值）`);
+  for (const r of rep.rows) lines.push(`· #${r.rank} ${r.reason}`);
+  return { report: rep, text: lines.join('\n') };
+}
+
 function toolReport(args: Json) {
   const { sc, r, advice } = runSolve(args);
   const outPath = resolve(String(args.outPath ?? 'out/thermolens-report.html'));
@@ -325,6 +367,10 @@ function handle(method: string, params: Json): Json {
         if (name === 'make_report') {
           const out = toolReport(args);
           return textResult(`已写出 ${out.path}（${(out.bytes / 1024).toFixed(0)}KB），最高 ${out.maxC}℃`, out);
+        }
+        if (name === 'via_whatif') {
+          const out = toolVias(args);
+          return textResult(out.text, out.report as unknown as Json);
         }
         return { isError: true, content: [{ type: 'text', text: `未知工具：${name}` }] };
       } catch (e) {

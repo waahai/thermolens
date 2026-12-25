@@ -18,6 +18,7 @@ import { buildFieldFile, writeFieldFile } from './model/field.js';
 import { buildReportHtml } from './report/html.js';
 import { runChecks, printChecks } from './report/check.js';
 import { adviseTraces, formatAdvice } from './report/advise.js';
+import { analyzeVias, fmtPct, type ViaReport } from './report/via.js';
 
 const USAGE = `thermolens v0.4
 
@@ -30,6 +31,8 @@ const USAGE = `thermolens v0.4
                                                      出单文件 3D 热 CT 报告（离线可看）
   thermolens check   <工程目录|.epcb2> --scenario <工况.json> [--grid 0.2]
                                                      一条命令跑完能量账/焦耳热/面积/网格收敛/热点判定
+  thermolens vias    <工程目录|.epcb2> --scenario <工况.json> [--grid 0.2] [--count 4] [--drill 0.3] [--top 3]
+                                                     散热过孔 what-if：该不该加、加了最多降多少（给上界）
   thermolens --help
 
 示例:
@@ -38,6 +41,7 @@ const USAGE = `thermolens v0.4
   thermolens solve   ./examples/03-real-board --scenario ./examples/03-real-board/scenario.json --grid 0.2
   thermolens report  ./examples/03-real-board --scenario ./examples/03-real-board/scenario.json --grid 0.2
   thermolens check   ./examples/02-trace-current --scenario ./examples/02-trace-current/scenario.json --grid 0.2
+  thermolens vias    ./examples/03-real-board --scenario ./examples/03-real-board/scenario.json --grid 0.2
 `;
 
 function findPcbFiles(target: string): string[] {
@@ -179,6 +183,40 @@ function printRaster(model: PcbModel, stepMm: number): void {
   }
 }
 
+function printVias(rep: ViaReport): void {
+  console.log(`散热过孔 what-if · 「${rep.scenario}」`);
+  console.log(`工程文件   ${rep.board}`);
+  console.log(`网格       ${rep.gridMm}mm · 对侧层 ${rep.farSideLayer} · 每点 ${rep.via.count} 个 ${rep.via.drillMm}mm 过孔（单孔 ${rep.via.singleViaAreaMm2}mm²）`);
+  console.log('');
+  console.log('热点  集总(℃)  串联(℃)  上界(K)  对侧铜覆盖  并联掉  可期(K)  结论');
+  console.log('----  --------  --------  -------  ----------  ------  -------  ----');
+  const tag = {
+    'no-bottom-copper': '先铺铜',
+    negligible: '不值得',
+    'worth-it': '可以加',
+  } as const;
+  for (const r of rep.rows) {
+    console.log(
+      [
+        String(r.rank).padEnd(4),
+        r.tempLumpedC.toFixed(2).padStart(8),
+        r.tempSeriesC.toFixed(2).padStart(8),
+        r.capK.toFixed(2).padStart(7),
+        `${(r.farSideCoverage * 100).toFixed(1)}%`.padStart(10),
+        fmtPct(r.bypassFraction).split('（')[0].padStart(6),
+        r.recoverableK.toFixed(2).padStart(7),
+        tag[r.verdict],
+      ].join('  '),
+    );
+  }
+  console.log('');
+  for (const r of rep.rows) console.log(`#${r.rank} ${r.reason}`);
+  console.log('');
+  console.log(`全板可期最大降幅  ${rep.bestRecoverableK.toFixed(2)}K（上界，不是预测值）`);
+  console.log('');
+  for (const n of rep.notes) console.log(`· ${n}`);
+}
+
 function printSolve(r: SolveResult, sc: Scenario, outPath?: string): void {
   const b = r.build;
   const bal = r.fvm.balance;
@@ -297,7 +335,7 @@ function main(argv: string[]): number {
       i !== optSkipIndex('--axial'),
   );
 
-  if (cmd !== 'inspect' && cmd !== 'raster' && cmd !== 'solve' && cmd !== 'report' && cmd !== 'check') {
+  if (cmd !== 'inspect' && cmd !== 'raster' && cmd !== 'solve' && cmd !== 'report' && cmd !== 'check' && cmd !== 'vias') {
     console.error(`未知命令：${cmd}\n`);
     console.log(USAGE);
     return 1;
@@ -329,6 +367,34 @@ function main(argv: string[]): number {
       console.log('');
       printChecks(rep);
       return rep.passed ? 0 : 3;
+    } catch (e) {
+      console.error(`${file}: ${(e as Error).message}`);
+      return 2;
+    }
+  }
+
+  if (cmd === 'vias') {
+    const scenarioPath = optValue('--scenario');
+    if (!scenarioPath) {
+      console.error('vias 需要一个工况文件：--scenario <path.json>\n');
+      console.log(USAGE);
+      return 1;
+    }
+    let sc;
+    try {
+      sc = loadScenario(scenarioPath);
+    } catch (e) {
+      console.error(`工况文件读不了：${(e as Error).message}`);
+      return 1;
+    }
+    const file = findPcbFiles(target)[0];
+    const count = Number(optValue('--count') ?? 4);
+    const drill = Number(optValue('--drill') ?? 0.3);
+    const topN = Number(optValue('--top') ?? 3);
+    try {
+      const rep = analyzeVias(file, sc, stepMm, { count, drillMm: drill, topN });
+      printVias(rep);
+      return 0;
     } catch (e) {
       console.error(`${file}: ${(e as Error).message}`);
       return 2;

@@ -58,11 +58,17 @@ function session(requests: Rpc[]): Promise<Rpc[]> {
 const init: Rpc = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } };
 const list: Rpc = { jsonrpc: '2.0', id: 2, method: 'tools/list' };
 
-test('initialize + tools/list：四个工具都在', async () => {
+test('initialize + tools/list：五个工具都在', async () => {
   const [a, b] = await session([init, list]);
   assert.equal(a.result.serverInfo.name, 'thermolens');
   const names = (b.result.tools as { name: string }[]).map((t) => t.name).sort();
-  assert.deepEqual(names, ['explain_hotspots', 'inspect_project', 'make_report', 'solve_thermal']);
+  assert.deepEqual(names, [
+    'explain_hotspots',
+    'inspect_project',
+    'make_report',
+    'solve_thermal',
+    'via_whatif',
+  ]);
 });
 
 test('inspect_project：解析出官方示例板的铜面积', async () => {

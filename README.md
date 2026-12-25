@@ -160,6 +160,37 @@ pwsh scripts/render-video.ps1     # 逐帧渲染 → ffmpeg 拼接
 
 至于为什么不做真 3D 体求解：100×80mm、0.2mm 网格是 260 万个未知数，纯 Node 迭代到分钟级，而且**没有能用手算复核的基准题**——评委没法快速验证，正好撞"用假结果"的红线。宁可把 2D 的边界说清楚。
 
+## 该不该打散热过孔（v1.0）
+
+板子算出来烫，下一个问题总是"打几个过孔能不能救"。这个问题**没有精确答案可用**，因为过孔的作用只有一条：把顶层的热送到另一面去散——能不能散，取决于那一面有没有铜、面外温差本身有多大。所以 `vias` 给的是**上界**，而且上界被实测的模型不确定度卡住：
+
+```bash
+npx tsx src/cli.ts vias examples/03-real-board --scenario examples/03-real-board/scenario.json --grid 0.2 --count 4 --drill 0.3
+```
+
+```
+热点  集总(℃)  串联(℃)  上界(K)  对侧铜覆盖  并联掉  可期(K)  结论
+----  --------  --------  -------  ----------  ------  -------  ----
+1        98.85    100.10     1.24        0.0%    0.0%     0.00  先铺铜
+2        98.12     99.34     1.23        0.0%    0.0%     0.00  先铺铜
+3        92.90     94.20     1.31        0.0%    0.0%     0.00  先铺铜
+
+#1 对侧（Bottom Layer）整层没有铜，过孔无处着陆——先补对侧铺铜
+全板可期最大降幅  0.00K（上界，不是预测值）
+```
+
+**示例板给出的答案是"先别打过孔，先去底层铺铜"**——底层铜面积是 0，过孔只是把热倒进没有铜的介质里。这个"否定答案"正是工具该有的判断力；只会在任何板上都劝你"加过孔"的建议生成器没有价值。
+
+三档判据（纯函数 `decideVerdict`，有单测）：
+
+| 结论 | 条件 | 说什么 |
+| --- | --- | --- |
+| `no-bottom-copper` | 对侧铜覆盖 < 1% | 先补铺铜，过孔无意义 |
+| `negligible` | 面外上界 < 0.5K | 不值得为它改板 |
+| `worth-it` | 对侧有铜且上界 ≥ 0.5K | 给"加几个、最多降多少" |
+
+上界的算法写成一句话就是：`上界 = series − lumped 在同一热点的温度差 × 过孔并联掉面外热阻的比例`。第一个因子来自实测（两种口径各解一次），第二个因子是 `A_cell/(n·k_Cu·A_via/t)` 与 `t/k_FR4` 的并联。**任何"过孔降 5℃"的说法都必须小于这个上界，否则就是在骗人。**
+
 ## 给 Agent 用：MCP Server
 
 CLI 是给人敲的，MCP 是给 Agent 调的。`src/mcp/server.ts` 是一个 **stdio 上的 JSON-RPC 2.0 服务**，手写 60 行传输层，不拉 SDK——`git clone` 后 `npm install` 就能连。四个工具按"拿到板 → 算热 → 说清烫在哪 → 出报告"排：
@@ -167,9 +198,10 @@ CLI 是给人敲的，MCP 是给 Agent 调的。`src/mcp/server.ts` 是一个 **
 | 工具 | 输入 | 返回 |
 | --- | --- | --- |
 | `inspect_project` | `projectPath` | 层栈、每层铜面积、器件与网络清单、解析告警 |
-| `solve_thermal` | `projectPath` + `gridMm` / `ambientC` / `hTop` / `hBot` / `parts` / `traces` | 最高/均/最低温、能量账、热点表（含最近器件与网络）、IPC-2221 处置建议 |
+| `solve_thermal` | `projectPath` + `gridMm` / `ambientC` / `hTop` / `hBot` / `parts` / `traces` / `throughThickness` | 最高/均/最低温、能量账、热点表（含最近器件与网络）、IPC-2221 处置建议 |
 | `explain_hotspots` | 同上 + `topN` | **人话**：第几热、多少度、在哪条网络旁、改到多少 mil |
 | `make_report` | 同上 + `outPath` | 单文件 3D 报告的路径与体积 |
+| `via_whatif` | 同上 + `count` / `drillMm` / `topN` | 过孔收益**上界**、对侧铜覆盖、三类结论（先铺铜 / 不值得 / 可以加） |
 
 怎么接（Claude Code / Cursor 一类支持 `.mcp.json` 的客户端，仓库根已带一份）：
 
@@ -243,9 +275,9 @@ MCP 给了"手"，Skill 给的是"手法"。`skill/thermolens/` 是一份可直�
 | v0.5 | 面外热阻口径：集总 / 串联可切，偏差量化（1~2%） | ✅ |
 | v0.6 | 离线 3D 报告（单文件 HTML） | ✅ |
 | v0.7 | 演示视频（同一份 HTML 逐帧渲染 + ffmpeg） | ✅ |
-| v0.8 | MCP Server（`inspect_project` / `solve_thermal` / `explain_hotspots` / `make_report`） | ✅ |
+| v0.8 | MCP Server（`inspect_project` / `solve_thermal` / `explain_hotspots` / `make_report` / `via_whatif`） | ✅ |
 | v0.9 | Agent Skill（四步流程 + 红线 + 故障对照，见 `skill/thermolens/`） | ✅ |
-| v1.0 | 散热过孔 what-if（给热点处加 N 个过孔，重算一遍看降多少度） | ⬜ |
+| v1.0 | 散热过孔 what-if（收益上界 + 对侧铜前置检查，三档结论） | ✅ |
 
 目标验收标准见 [ACCEPTANCE.md](./ACCEPTANCE.md)。
 
@@ -289,11 +321,12 @@ src/model/solve.ts     求解 → 热点（标最近器件与网络）
 src/model/field.ts     field.json（定小数位，逐字节可复现）
 src/report/check.ts    一条命令七项自检
 src/report/advise.ts   IPC-2221 载流处置建议
+src/report/via.ts      散热过孔 what-if（收益上界，不假装能精确预测）
 src/report/html.ts     单文件离线 3D 热 CT
 src/mcp/server.ts      MCP server（stdio JSON-RPC，四个工具）
 src/cli.ts             命令行入口
 skill/thermolens/      给 Agent 的技能包：四步流程 + 红线 + 故障对照 + 口径参考
-test/                  解析解对账、能量账、复现性、MCP 冒烟（11 条）
+test/                  解析解对账、能量账、复现性、面外口径、过孔判据、MCP 冒烟（15 条）
 .mcp.json              给 Claude Code / Cursor 的接入样例
 vendor/three.min.js    three.js 0.147（MIT）离线副本，构建时内联
 examples/              三个可运行案例
