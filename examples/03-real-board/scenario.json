@@ -6,8 +6,8 @@
   "kFr4": 0.3,
   "kCu": 390,
   "parts": [
-    { "ref": "c69a4e4b47817181", "powerW": 0.12, "areaMm2": 1.6 },
-    { "ref": "b662f9aceeeee033", "powerW": 0.06, "areaMm2": 1.6 }
+    { "ref": "c69a4e4b47817181", "powerW": 0.12 },
+    { "ref": "b662f9aceeeee033", "powerW": 0.06 }
   ],
   "traces": []
 }

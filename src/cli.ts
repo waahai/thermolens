@@ -147,13 +147,22 @@ function printRaster(model: PcbModel, stepMm: number): void {
     );
   }
   const a = r.accounting;
-  const pourDiff = a.poursModelMm2 > 0
-    ? ((a.poursRasterMm2 - a.poursModelMm2) / a.poursModelMm2) * 100
-    : 0;
+  const pct = (model: number, raster: number) =>
+    model > 0 ? `${raster >= model ? '+' : ''}${(((raster - model) / model) * 100).toFixed(1)}%` : '-';
   console.log('');
+  console.log('面积自检（按图元类别，避免把"重叠"当"误差"）');
   console.log(
-    `面积自检  走线解析 ${a.linesModelMm2.toFixed(2)} mm²（按段累加，栅格前后恒等）；` +
-      `实铺铜解析 ${a.poursModelMm2.toFixed(2)} mm² → 栅格 ${a.poursRasterMm2.toFixed(2)} mm²（${pourDiff >= 0 ? '+' : ''}${pourDiff.toFixed(1)}%）`,
+    `  走线   解析 ${a.linesModelMm2.toFixed(2)} mm²（按段累加，栅格前后恒等）`,
+  );
+  console.log(
+    `  焊盘   解析 ${a.padsModelMm2.toFixed(2)} mm² → 单独栅格 ${a.padsRasterMm2.toFixed(2)} mm²（${pct(a.padsModelMm2, a.padsRasterMm2)}）`,
+  );
+  console.log(
+    `  实铺铜 解析 ${a.poursModelMm2.toFixed(2)} mm² → 单独栅格 ${a.poursRasterMm2.toFixed(2)} mm²（${pct(a.poursModelMm2, a.poursRasterMm2)}）`,
+  );
+  console.log(
+    `  重叠   三类相加比栅格并集多 ${a.overlapMm2.toFixed(2)} mm²` +
+      `（焊盘压在走线端点、铺铜压在焊盘上，属物理重叠，不是误差）`,
   );
   if (r.warnings.length) {
     console.log('');

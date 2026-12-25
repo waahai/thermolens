@@ -31,6 +31,16 @@ export interface AreaAccounting {
   poursModelMm2: number;
   /** 实铺铜单独栅格化后的面积 mm²，用来隔离"填充算法"与"模型重复计数"两类误差 */
   poursRasterMm2: number;
+  /** 焊盘解析面积 mm²（各焊盘面积相加） */
+  padsModelMm2: number;
+  /** 焊盘单独栅格化后的面积 mm² */
+  padsRasterMm2: number;
+  /**
+   * 三类相加 vs 栅格并集的差（mm²）。
+   * 焊盘压在走线端点、铺铜压在焊盘上都是物理重叠：相加会算两遍，并集只算一次。
+   * 所以整板"模型面积 − 栅格面积"不是误差，是重叠量，必须单独报，不能塞进精度里。
+   */
+  overlapMm2: number;
 }
 
 export interface RasterResult {
@@ -47,8 +57,19 @@ export interface RasterResult {
 
 export function rasterizeCopper(model: PcbModel, stepMm = 0.5): RasterResult {
   const warnings: string[] = [];
-  const b = model.bbox;
-  if (!b) throw new Error('没有铜几何包围盒，无法栅格化');
+  const base = model.bbox;
+  if (!base) throw new Error('没有铜几何包围盒，无法栅格化');
+
+  // 网格范围要把焊盘一起框进来。焊盘常压在板边，只按铜几何定范围会把它们裁掉一半，
+  // 面积凭空少 8~10%，而这是"少算"不是"精度"。
+  const b = { ...base };
+  for (const pad of model.pads ?? []) {
+    const half = Math.hypot(pad.width, pad.height) / 2;
+    b.minX = Math.min(b.minX, pad.x - half);
+    b.maxX = Math.max(b.maxX, pad.x + half);
+    b.minY = Math.min(b.minY, pad.y - half);
+    b.maxY = Math.max(b.maxY, pad.y + half);
+  }
 
   const stepMil = stepMm / MIL_TO_MM;
   const margin = stepMil; // 留一格余量，避免边界格被截断
@@ -98,8 +119,34 @@ export function rasterizeCopper(model: PcbModel, stepMm = 0.5): RasterResult {
     }
   }
 
-  // 实铺铜：单独栅格化到自己的层数组，便于把「填充算法误差」和
-  // 「模型本身把重叠铜算了两遍」两种偏差分开看，最后再并回主网格。
+  // 焊盘：按外形（矩形/圆形/椭圆/圆角）落格。热从焊盘进板，这一块不能省。
+  // 同样单独算一遍再看并集，方便把"重叠"从"误差"里分出来。
+  const padLayers = new Map<number, Float64Array>();
+  const padArrFor = (layer: number): Float64Array => {
+    let a = padLayers.get(layer);
+    if (!a) {
+      a = new Float64Array(nx * ny);
+      padLayers.set(layer, a);
+    }
+    return a;
+  };
+  let padsModelMil2 = 0;
+  for (const pad of model.pads ?? []) {
+    const arr = padArrFor(pad.layer);
+    padsModelMil2 += pad.areaMm2 / (MIL_TO_MM * MIL_TO_MM);
+    const halfW = pad.width / 2;
+    const halfH = pad.height / 2;
+    if (pad.shape === 'CIRCLE') {
+      fillCircle(pad.x, pad.y, halfW, arr, cellOf, cellAreaMil2, stepMil);
+    } else if (pad.shape === 'OVAL' || pad.shape === 'ELLIPSE') {
+      fillEllipse(pad, arr, cellOf, cellAreaMil2, stepMil);
+    } else {
+      // 矩形焊盘：同样用"面积守恒撒点"，不整格点亮。
+      // 0603 焊盘只有 0.8×0.86mm，0.2mm 网格整格点亮会虚高 20%（实测 8.45→10.16mm²）。
+      fillRotatedRect(pad, arr, cellOf, cellAreaMil2, stepMil);
+    }
+  }
+
   const pourLayers = new Map<number, Float64Array>();
   const pourArrFor = (layer: number): Float64Array => {
     let a = pourLayers.get(layer);
@@ -109,7 +156,7 @@ export function rasterizeCopper(model: PcbModel, stepMm = 0.5): RasterResult {
     }
     return a;
   };
-  let poursModelMm2 = 0;
+  let poursModelMil2 = 0;
 
   for (const pour of model.pours) {
     const arr = pourArrFor(pour.layer);
@@ -120,7 +167,7 @@ export function rasterizeCopper(model: PcbModel, stepMm = 0.5): RasterResult {
           const pts = decodeSubpath(sub);
           for (let k = 1; k < pts.length; k++) {
             const segLen = Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
-            poursModelMm2 += segLen * f.strokeWidth;
+            poursModelMil2 += segLen * f.strokeWidth;
             rasterizeStroke(
               pts[k - 1],
               pts[k],
@@ -134,7 +181,7 @@ export function rasterizeCopper(model: PcbModel, stepMm = 0.5): RasterResult {
         }
         continue;
       }
-      poursModelMm2 += evenOddArea(f.path);
+      poursModelMil2 += evenOddArea(f.path);
       const rings = subpaths
         .map((s) => decodeSubpath(s))
         .filter((r) => r.length >= 3);
@@ -164,6 +211,15 @@ export function rasterizeCopper(model: PcbModel, stepMm = 0.5): RasterResult {
     }
   }
 
+  let padsRasterMil2 = 0;
+  for (const [layer, parr] of padLayers) {
+    const arr = arrFor(layer);
+    for (let i = 0; i < parr.length; i++) {
+      padsRasterMil2 += parr[i];
+      if (parr[i] > arr[i]) arr[i] = parr[i];
+    }
+  }
+
   const out = new Map<number, LayerRaster>();
   for (const [layer, arr] of layers) {
     let sum = 0;
@@ -186,6 +242,15 @@ export function rasterizeCopper(model: PcbModel, stepMm = 0.5): RasterResult {
     warnings.push('工程里没有实铺铜结果（POURED），铜面积只包含走线');
   }
 
+  const mil2ToMm2 = MIL_TO_MM * MIL_TO_MM;
+  const linesModelMm2 = linesModelMil2 * mil2ToMm2;
+  const poursModelMm2 = poursModelMil2 * mil2ToMm2;
+  const padsModelMm2 = padsModelMil2 * mil2ToMm2;
+  // 并集面积：coverage 是"等效满铜层数"，要乘格面积才是面积
+  let unionCoverageSum = 0;
+  for (const arr of layers.values()) for (let i = 0; i < arr.length; i++) unionCoverageSum += arr[i];
+  const unionMm2 = unionCoverageSum * cellAreaMil2 * mil2ToMm2;
+
   return {
     stepMm,
     nx,
@@ -194,9 +259,12 @@ export function rasterizeCopper(model: PcbModel, stepMm = 0.5): RasterResult {
     originY,
     layers: out,
     accounting: {
-      linesModelMm2: linesModelMil2 * MIL_TO_MM * MIL_TO_MM,
-      poursModelMm2: poursModelMm2 * MIL_TO_MM * MIL_TO_MM,
-      poursRasterMm2: poursRasterMil2 * cellAreaMil2 * MIL_TO_MM * MIL_TO_MM,
+      linesModelMm2,
+      poursModelMm2,
+      poursRasterMm2: poursRasterMil2 * cellAreaMil2 * mil2ToMm2,
+      padsModelMm2,
+      padsRasterMm2: padsRasterMil2 * cellAreaMil2 * mil2ToMm2,
+      overlapMm2: Math.max(0, linesModelMm2 + poursModelMm2 + padsModelMm2 - unionMm2),
     },
     warnings,
   };
@@ -242,6 +310,85 @@ function clearPolygon(
     for (let i = i0; i <= i1; i++) {
       const xc = originX + (i + 0.5) * stepMil;
       if (pointInRing([xc, yc], ring)) arr[j * nx + i] = 0;
+    }
+  }
+}
+
+function fillCircle(
+  cx: number,
+  cy: number,
+  radius: number,
+  arr: Float64Array,
+  cellOf: (x: number, y: number) => number | null,
+  cellAreaMil2: number,
+  stepMil: number,
+): void {
+  const area = Math.PI * radius * radius;
+  const steps = Math.max(1, Math.ceil(radius / (stepMil / 4)));
+  // 沿同心环均匀撒点，每点代表 area/steps 的铜，比逐格判内外更省事也更稳
+  for (let s = 0; s < steps; s++) {
+    const rr = radius * Math.sqrt((s + 0.5) / steps);
+    const nSeg = Math.max(8, Math.ceil((2 * Math.PI * rr) / (stepMil / 2)));
+    for (let k = 0; k < nSeg; k++) {
+      const a = (2 * Math.PI * k) / nSeg;
+      const idx = cellOf(cx + rr * Math.cos(a), cy + rr * Math.sin(a));
+      if (idx == null) continue;
+      arr[idx] += area / (steps * nSeg) / cellAreaMil2;
+    }
+  }
+}
+
+function fillEllipse(
+  pad: { x: number; y: number; width: number; height: number; angle: number },
+  arr: Float64Array,
+  cellOf: (x: number, y: number) => number | null,
+  cellAreaMil2: number,
+  stepMil: number,
+): void {
+  const a = pad.width / 2;
+  const b = pad.height / 2;
+  const area = Math.PI * a * b;
+  const r = (pad.angle * Math.PI) / 180;
+  const c = Math.cos(r);
+  const s = Math.sin(r);
+  const steps = Math.max(4, Math.ceil(Math.max(a, b) / (stepMil / 4)));
+  for (let i = 0; i < steps; i++) {
+    const fr = Math.sqrt((i + 0.5) / steps);
+    const nSeg = Math.max(8, Math.ceil((2 * Math.PI * fr * Math.max(a, b)) / (stepMil / 2)));
+    for (let k = 0; k < nSeg; k++) {
+      const t = (2 * Math.PI * k) / nSeg;
+      const lx = fr * a * Math.cos(t);
+      const ly = fr * b * Math.sin(t);
+      const idx = cellOf(pad.x + lx * c - ly * s, pad.y + lx * s + ly * c);
+      if (idx == null) continue;
+      arr[idx] += area / (steps * nSeg) / cellAreaMil2;
+    }
+  }
+}
+
+function fillRotatedRect(
+  pad: { x: number; y: number; width: number; height: number; angle: number },
+  arr: Float64Array,
+  cellOf: (x: number, y: number) => number | null,
+  cellAreaMil2: number,
+  stepMil: number,
+): void {
+  const w = pad.width;
+  const h = pad.height;
+  const area = w * h;
+  const nxS = Math.max(1, Math.ceil(w / (stepMil / 2)));
+  const nyS = Math.max(1, Math.ceil(h / (stepMil / 2)));
+  const total = nxS * nyS;
+  const r = (pad.angle * Math.PI) / 180;
+  const c = Math.cos(r);
+  const s = Math.sin(r);
+  for (let j = 0; j < nyS; j++) {
+    const ly = -h / 2 + ((j + 0.5) / nyS) * h;
+    for (let i = 0; i < nxS; i++) {
+      const lx = -w / 2 + ((i + 0.5) / nxS) * w;
+      const idx = cellOf(pad.x + lx * c - ly * s, pad.y + lx * s + ly * c);
+      if (idx == null) continue;
+      arr[idx] += area / total / cellAreaMil2;
     }
   }
 }

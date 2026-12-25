@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { parseRecordFile, type RawRecord } from './records.js';
 import { splitDocuments, pickDoc } from './docs.js';
+import { resolveFootprintPads } from './footprints.js';
 import {
   MIL_TO_MM,
   complexPolygonArea,
@@ -43,10 +44,31 @@ export interface CopperStat {
 export interface ComponentInfo {
   id: string;
   deviceName: string;
+  /** 器件文档 uuid（COMPONENT.attrs.DeviceName 里的 uuid），用来找封装 */
+  deviceUuid: string;
   layerId: number;
   xMil: number;
   yMil: number;
   angle: number;
+  /** 焊盘铜面积合计（mm²）：热源默认面积用它，比拍脑袋的 5mm² 靠谱 */
+  padAreaMm2?: number;
+}
+
+/** 焊盘图元（已变换到板坐标，单位 mil） */
+export interface PadPrim {
+  componentId: string;
+  layer: number;
+  /** 焊盘中心（板坐标，mil） */
+  x: number;
+  y: number;
+  /** 焊盘外形尺寸（mil，未旋转时的宽高） */
+  width: number;
+  height: number;
+  /** 焊盘自身旋转角（度，含器件旋转） */
+  angle: number;
+  shape: string;
+  roundRadius: number;
+  areaMm2: number;
 }
 
 /** 走线图元（坐标单位 mil） */
@@ -85,6 +107,8 @@ export interface PcbModel {
   bbox: { minX: number; minY: number; maxX: number; maxY: number } | null;
   lines: LinePrim[];
   pours: PourPrim[];
+  /** 已变换到板坐标的焊盘（封装库 → 器件位姿） */
+  pads: PadPrim[];
   warnings: string[];
 }
 
@@ -283,10 +307,13 @@ export function buildPcbModel(filePath: string): PcbModel {
       }
       case 'COMPONENT': {
         let deviceName = '';
+        let deviceUuid = '';
         const raw = p.attrs?.DeviceName;
         if (typeof raw === 'string' && raw.trim().startsWith('{')) {
           try {
-            deviceName = JSON.parse(raw)?.name ?? '';
+            const parsed = JSON.parse(raw);
+            deviceName = parsed?.name ?? '';
+            deviceUuid = parsed?.uuid ?? '';
           } catch {
             deviceName = raw;
           }
@@ -296,6 +323,7 @@ export function buildPcbModel(filePath: string): PcbModel {
         components.push({
           id: String(r.id ?? ''),
           deviceName,
+          deviceUuid,
           layerId: Number(p.layerId ?? 1),
           xMil: Number(p.x ?? 0),
           yMil: Number(p.y ?? 0),
@@ -392,6 +420,26 @@ export function buildPcbModel(filePath: string): PcbModel {
   });
   if (copperLayers.length === 0) warnings.push('层表里没有识别出铜层（TOP/BOTTOM/INNER）');
 
+  // 焊盘：从封装库按器件位姿变换落板。这一步失败不致命，但热源会失真，必须明说
+  const padRes = resolveFootprintPads(docs, components, lines);
+  warnings.push(...padRes.notes);
+  // 焊盘铜面积要进每层统计，否则 A4 的"模型面积 vs 栅格面积"会因为一边有焊盘一边没有而对不上
+  for (const pad of padRes.pads) {
+    const st = copperByLayer.get(pad.layer);
+    if (st) {
+      st.pads += 1;
+      st.areaMm2 += pad.areaMm2;
+    } else {
+      copperByLayer.set(pad.layer, {
+        areaMm2: pad.areaMm2,
+        traceLengthMm: 0,
+        traces: 0,
+        pads: 1,
+        pours: 0,
+      });
+    }
+  }
+
   return {
     source: filePath,
     docUuid: pcbDoc.docUuid,
@@ -403,6 +451,7 @@ export function buildPcbModel(filePath: string): PcbModel {
     bbox,
     lines,
     pours,
+    pads: padRes.pads,
     warnings,
   };
 }

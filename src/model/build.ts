@@ -118,9 +118,13 @@ export function buildThermalInput(
       });
       continue;
     }
-    const areaMm2 = part.areaMm2 ?? 5;
+    const areaMm2 = part.areaMm2 ?? hit.padAreaMm2 ?? 5;
     if (part.areaMm2 == null) {
-      warnings.push(`${part.ref} 没给等效散热面积，按 5mm² 估（会在报告里标成估计值）`);
+      warnings.push(
+        hit.padAreaMm2
+          ? `${part.ref} 没给等效散热面积，按封装焊盘铜面积 ${areaMm2.toFixed(2)}mm² 估`
+          : `${part.ref} 没给等效散热面积且封装里没有焊盘，按 5mm² 估（会在报告里标成估计值）`,
+      );
     }
     const radiusMil = Math.sqrt(areaMm2 / Math.PI) / MIL_TO_MM;
     const cx = hit.xMil;
