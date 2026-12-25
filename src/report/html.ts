@@ -18,6 +18,8 @@ export interface ReportMeta {
   generatedAt?: string;
   /** 色标上限是否按 P99 截断（默认 false，用真实 max） */
   clipP99?: boolean;
+  /** 处置建议（IPC-2221 反解），写成一行一条 */
+  advice?: string[];
 }
 
 const THREE_PATH = fileURLToPath(new URL('../../vendor/three.min.js', import.meta.url));
@@ -95,6 +97,10 @@ export function buildReportHtml(field: FieldFile, meta: ReportMeta = {}): string
   #hot th { text-align: left; color: #7f8899; font-weight: 500; font-size: 11px; padding-bottom: 4px; }
   #hot td { padding: 1px 0; }
   #hot td.n { color: #8d97a8; }
+  #hot .adv { margin-top: 10px; padding-top: 9px; border-top: 1px solid rgba(255,255,255,.08); }
+  #hot .adv-h { color: #ffb27a; font-size: 11px; margin-bottom: 4px; letter-spacing: .5px; }
+  #hot .adv-line { color: #cbd4e2; font-size: 11.5px; line-height: 1.5; }
+  #hot .adv-empty { margin-top: 9px; color: #6f7787; font-size: 11px; }
   #ctrl { right: 20px; bottom: 20px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; width: 232px; }
   button {
     font: inherit; color: #dfe5ee; background: rgba(255,255,255,.07);
@@ -151,6 +157,11 @@ export function buildReportHtml(field: FieldFile, meta: ReportMeta = {}): string
         .join('\n      ')}
     </tbody>
   </table>
+  ${(meta.advice ?? []).length === 0
+    ? '<div class="adv-empty">工况里没有电流，本次没有走线处置建议。</div>'
+    : `<div class="adv"><div class="adv-h">处置建议</div>${(meta.advice ?? [])
+        .map((a) => `<div class="adv-line">${esc(a)}</div>`)
+        .join('')}</div>`}
 </div>
 
 <div class="panel" id="ctrl">

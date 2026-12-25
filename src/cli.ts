@@ -17,6 +17,7 @@ import { solveBoard, type SolveResult } from './model/solve.js';
 import { buildFieldFile, writeFieldFile } from './model/field.js';
 import { buildReportHtml } from './report/html.js';
 import { runChecks, printChecks } from './report/check.js';
+import { adviseTraces, formatAdvice } from './report/advise.js';
 
 const USAGE = `thermolens v0.4
 
@@ -219,6 +220,12 @@ function printSolve(r: SolveResult, sc: Scenario, outPath?: string): void {
       ].join('  '),
     );
   }
+  const advice = formatAdvice(adviseTraces(r.model, sc, b.copperThicknessMm));
+  if (advice.length) {
+    console.log('');
+    console.log('建议');
+    for (const line of advice) console.log(`  ${line}`);
+  }
   if (outPath) console.log(`\n已写出 ${outPath}`);
   const warns = [...r.model.warnings, ...r.raster.warnings, ...b.warnings];
   if (warns.length) {
@@ -330,9 +337,13 @@ function main(argv: string[]): number {
     const file = files[0];
     try {
       const r = solveBoard(file, sc, stepMm);
+      const advice = adviseTraces(r.model, sc, r.build.copperThicknessMm).map(
+        (a) => `${a.net} ${a.currentA}A · ${a.widthMil.toFixed(0)}mil · ${a.suggestion}`,
+      );
       const html = buildReportHtml(buildFieldFile(r, sc), {
         sourceFile: file,
         clipP99: rest.includes('--clip-p99'),
+        advice,
       });
       mkdirSync(dirname(outPath), { recursive: true });
       writeFileSync(outPath, html, 'utf8');

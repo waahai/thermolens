@@ -13,6 +13,7 @@ import { rasterizeCopper } from '../raster/copper.js';
 import { MIL_TO_MM } from '../geom/path.js';
 import { solveBoard, type SolveResult } from '../model/solve.js';
 import type { Scenario } from '../model/scenario.js';
+import { adviseTraces, formatAdvice, type TraceAdvice } from './advise.js';
 
 export interface CheckRow {
   name: string;
@@ -26,6 +27,8 @@ export interface CheckReport {
   rows: CheckRow[];
   /** 每个网络的走线几何与手算电阻（有电流的才有功率） */
   traceDetail: TraceDetail[];
+  /** 处置建议（IPC-2221 线宽反解） */
+  advice: TraceAdvice[];
   /** 网格收敛用到的两档峰值 */
   peaks: { gridMm: number; maxC: number }[];
   passed: boolean;
@@ -163,6 +166,7 @@ export function runChecks(pcbFile: string, sc: Scenario, stepMm: number): CheckR
   return {
     rows,
     traceDetail: detail,
+    advice: adviseTraces(r.model, sc, r.build.copperThicknessMm),
     peaks: [
       { gridMm: stepMm, maxC: r.stats.maxC },
       { gridMm: fine, maxC: rFine.stats.maxC },
@@ -190,6 +194,12 @@ export function printChecks(rep: CheckReport): void {
   }
   console.log('');
   console.log(rep.passed ? '全部通过。' : '有项目未通过，见上表。');
+  const advice = formatAdvice(rep.advice);
+  if (advice.length) {
+    console.log('');
+    console.log('建议（IPC-2221 外层载流曲线反解所需线宽）');
+    for (const line of advice) console.log(`  ${line}`);
+  }
 }
 
 /** 只有需要看细节时才用得到：解析 + 栅格，不求解 */
