@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>ThermoLens 自检</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #07080c; }
+  body { display: flex; align-items: center; justify-content: center;
+    font: 14px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; color: #e8ecf3; }
+  .card { width: 1180px; }
+  .head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 14px; }
+  .head .t { font-size: 22px; font-weight: 600; }
+  .head .s { color: #8d97a8; font-size: 14px; }
+  pre { margin: 0; padding: 18px 20px; background: #0d1118; border: 1px solid #1d2534; border-radius: 10px;
+    font: 12.5px/1.55 "Cascadia Mono", Consolas, monospace; color: #cfd8e6; overflow: hidden; }
+  .tint { color: #6ee7a8; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="head">
+      <div class="t">一条命令，七项自检</div>
+      <div class="s">npx tsx src/cli.ts check</div>
+    </div>
+    <pre id="body">占位</pre>
+  </div>
+  <script>
+    // 让渲染脚本把 check 的真实输出塞进 ?text=，片子里贴的就是跑出来的表，不是手抄
+    const q = new URLSearchParams(location.search);
+    if (q.get('text')) document.getElementById('body').textContent = q.get('text');
+  </script>
+</body>
+</html>

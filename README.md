@@ -121,6 +121,12 @@ PASS  热点判定    第一位热点是局部极大             196.44℃ @ (0.
 
 同一块板换一份工况就是另一个故事：`examples/02-trace-current` 里 3A 走线烧到 200℃，`examples/03-real-board` 里两颗 0603 只到 98.9℃。**工况是文件，不是参数面板**——改一个数字，重算一遍，报告自动跟着变。
 
+演示视频（16 秒，无声）：[docs/thermolens-demo.mp4](docs/thermolens-demo.mp4)。它不是录屏——每一帧都是同一份 HTML 在确定参数（`?ui=0&theta=..&phi=..&ex=..`）下渲染的，片子里那张自检表贴的是 `thermolens check` 的真实 stdout，跑一条命令就能重出一版：
+
+```bash
+pwsh scripts/render-video.ps1     # 逐帧渲染 → ffmpeg 拼接
+```
+
 ## 三个可运行案例
 
 | 案例 | 干什么 | 一条命令 |

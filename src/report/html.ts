@@ -402,10 +402,8 @@ const D = ${JSON.stringify(payload)};
   }));
 
   // 倍率：改高度属性，几何和颜色不动
-  document.querySelectorAll('[data-ex]').forEach((b) => b.addEventListener('click', () => {
-    document.querySelectorAll('[data-ex]').forEach((x) => x.setAttribute('aria-pressed', 'false'));
-    b.setAttribute('aria-pressed', 'true');
-    ex = baseEx * Number(b.dataset.ex);
+  function applyEx(k) {
+    ex = baseEx * k;
     for (let iy = 0; iy < ny; iy++) {
       for (let ix = 0; ix < nx; ix++) {
         const vidx = iy * nx + ix;
@@ -418,6 +416,11 @@ const D = ${JSON.stringify(payload)};
     skirt = makeSkirt();
     scene.add(skirt);
     buildPins();
+  }
+  document.querySelectorAll('[data-ex]').forEach((b) => b.addEventListener('click', () => {
+    document.querySelectorAll('[data-ex]').forEach((x) => x.setAttribute('aria-pressed', 'false'));
+    b.setAttribute('aria-pressed', 'true');
+    applyEx(Number(b.dataset.ex));
   }));
 
   const btnCopper = document.getElementById('btn-copper');
@@ -436,6 +439,27 @@ const D = ${JSON.stringify(payload)};
     camera.updateProjectionMatrix();
     renderer.setSize(innerWidth, innerHeight);
   });
+
+  // ---- 渲染参数（录视频用）：?ui=0&theta=45&phi=58&ex=2&cap=文字
+  //      同一份 HTML、同一组参数 → 同一帧，逐帧截出来再拿 ffmpeg 拼，视频就不用手剪。
+  const Q = new URLSearchParams(location.search);
+  if (Q.get('ui') === '0') {
+    document.querySelectorAll('.panel, #hint').forEach((e) => { e.style.display = 'none'; });
+  }
+  if (Q.get('theta')) view.theta = (Number(Q.get('theta')) * Math.PI) / 180;
+  if (Q.get('phi')) view.phi = (Number(Q.get('phi')) * Math.PI) / 180;
+  if (Q.get('r')) view.radius = diag * Number(Q.get('r'));
+  if (Q.get('ex')) applyEx(Number(Q.get('ex')));
+  if (Q.get('copper') === '1') { copperPlane.visible = true; btnCopper.setAttribute('aria-pressed', 'true'); }
+  if (Q.get('cap')) {
+    const cap = document.createElement('div');
+    cap.id = 'cap';
+    cap.textContent = Q.get('cap');
+    cap.style.cssText = 'position:fixed;left:0;right:0;bottom:8%;text-align:center;font-size:26px;' +
+      'letter-spacing:1px;color:#eaf0fa;text-shadow:0 2px 18px rgba(0,0,0,.85);pointer-events:none';
+    document.body.appendChild(cap);
+  }
+  applyCamera();
 
   (function tick() {
     requestAnimationFrame(tick);
