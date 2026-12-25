@@ -12,17 +12,23 @@ import { join } from 'node:path';
 import { buildPcbModel, type PcbModel } from './parse/pcb.js';
 import { MIL_TO_MM } from './geom/path.js';
 import { rasterizeCopper } from './raster/copper.js';
+import { loadScenario, type Scenario } from './model/scenario.js';
+import { solveBoard, type SolveResult } from './model/solve.js';
+import { buildFieldFile, writeFieldFile } from './model/field.js';
 
-const USAGE = `thermolens v0.2
+const USAGE = `thermolens v0.3
 
 用法:
   thermolens inspect <工程目录|.epcb2> [--json]      解析并打印层栈与每层铜面积
   thermolens raster  <工程目录|.epcb2> [--grid 0.5]  栅格化铜几何并核对面积
+  thermolens solve   <工程目录|.epcb2> --scenario <工况.json> [--grid 0.2] [--out field.json] [--json]
+                                                     求解板级稳态温度场并定位热点
   thermolens --help
 
 示例:
   thermolens inspect ./examples/03-real-board
-  thermolens raster  ./examples/03-real-board --grid 0.5
+  thermolens raster  ./examples/03-real-board --grid 0.2
+  thermolens solve   ./examples/03-real-board --scenario ./examples/03-real-board/scenario.json --grid 0.2
 `;
 
 function findPcbFiles(target: string): string[] {
@@ -155,6 +161,55 @@ function printRaster(model: PcbModel, stepMm: number): void {
   }
 }
 
+function printSolve(r: SolveResult, sc: Scenario, outPath?: string): void {
+  const b = r.build;
+  const bal = r.fvm.balance;
+  console.log(`板级稳态温度场 · 工况「${sc.name}」`);
+  console.log(`工程文件   ${r.model.source}`);
+  console.log(
+    `网格       ${r.raster.nx} × ${r.raster.ny} 格 @ ${r.raster.stepMm}mm · ` +
+      `板厚 ${b.boardThicknessMm.toFixed(3)}mm（铜 ${b.copperThicknessMm.toFixed(3)}mm）`,
+  );
+  console.log(
+    `边界       环境 ${sc.ambientC}℃ · 对流 ${sc.hTop}/${sc.hBot} W/(m²·K) · ` +
+      `k_FR4 ${sc.kFr4} / k_Cu ${sc.kCu} W/(m·K)`,
+  );
+  const devicePower = b.sources.reduce((s, x) => s + x.powerW, 0);
+  console.log(
+    `功耗       器件 ${devicePower.toFixed(3)}W + 走线 ${b.traceJouleW.toFixed(3)}W = ` +
+      `${(devicePower + b.traceJouleW).toFixed(3)}W`,
+  );
+  console.log(
+    `能量账     输入 ${bal.sourceW.toFixed(4)}W / 表面散热 ${bal.surfaceW.toFixed(4)}W / ` +
+      `定温注入 ${bal.dirichletW.toFixed(4)}W / 残差 ${bal.residualW.toFixed(5)}W` +
+      `（${(bal.relativeResidual * 100).toFixed(3)}%）`,
+  );
+  console.log(
+    `温度       min ${r.stats.minC.toFixed(1)}℃ · mean ${r.stats.meanC.toFixed(1)}℃ · ` +
+      `max ${r.stats.maxC.toFixed(1)}℃ · 收敛 ${r.fvm.iterations} 次迭代`,
+  );
+  console.log('');
+  console.log('热点  温度(℃)  温升(℃)  位置(mm)         最近器件');
+  console.log('----  --------  -------  ---------------  --------');
+  for (const h of r.hotspots) {
+    console.log(
+      [
+        String(h.rank).padEnd(4),
+        h.tempC.toFixed(2).padStart(8),
+        h.riseC.toFixed(2).padStart(7),
+        `${h.xMm.toFixed(2)}, ${h.yMm.toFixed(2)}`.padStart(15),
+        (h.nearPart ?? '-').slice(0, 24),
+      ].join('  '),
+    );
+  }
+  if (outPath) console.log(`\n已写出 ${outPath}`);
+  const warns = [...r.model.warnings, ...r.raster.warnings, ...b.warnings];
+  if (warns.length) {
+    console.log('');
+    for (const w of warns) console.log(`! ${w}`);
+  }
+}
+
 function main(argv: string[]): number {
   const args = argv.slice(2);
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
@@ -182,11 +237,26 @@ function main(argv: string[]): number {
     }
   }
 
+  const optSkipIndex = (flag: string): number => {
+    const k = rest.findIndex((a) => a === flag);
+    return k >= 0 ? k + 1 : -1;
+  };
+  const optValue = (flag: string): string | undefined => {
+    const k = rest.findIndex((a) => a === flag || a.startsWith(flag + '='));
+    if (k < 0) return undefined;
+    const token = rest[k];
+    return token.includes('=') ? token.slice(token.indexOf('=') + 1) : rest[k + 1];
+  };
+
   const target = rest.find(
-    (a, i) => !a.startsWith('--') && i !== gridSkipIndex,
+    (a, i) =>
+      !a.startsWith('--') &&
+      i !== gridSkipIndex &&
+      i !== optSkipIndex('--scenario') &&
+      i !== optSkipIndex('--out'),
   );
 
-  if (cmd !== 'inspect' && cmd !== 'raster') {
+  if (cmd !== 'inspect' && cmd !== 'raster' && cmd !== 'solve') {
     console.error(`未知命令：${cmd}\n`);
     console.log(USAGE);
     return 1;
@@ -194,6 +264,43 @@ function main(argv: string[]): number {
   if (!target) {
     console.error(`${cmd} 需要一个工程目录或 .epcb2 文件路径\n`);
     return 1;
+  }
+
+  if (cmd === 'solve') {
+    const scenarioPath = optValue('--scenario');
+    if (!scenarioPath) {
+      console.error('solve 需要一个工况文件：--scenario <path.json>\n');
+      console.log(USAGE);
+      return 1;
+    }
+    const outPath = optValue('--out');
+    let sc;
+    try {
+      sc = loadScenario(scenarioPath);
+    } catch (e) {
+      console.error(`工况文件读不了：${(e as Error).message}`);
+      return 1;
+    }
+    let failed = false;
+    for (const f of findPcbFiles(target)) {
+      try {
+        const r = solveBoard(f, sc, stepMm);
+        if (asJson || outPath) {
+          if (outPath) {
+            writeFieldFile(outPath, r, sc);
+          }
+        }
+        if (asJson) {
+          console.log(JSON.stringify(buildFieldFile(r, sc), null, 2));
+        } else {
+          printSolve(r, sc, outPath);
+        }
+      } catch (e) {
+        console.error(`${f}: ${(e as Error).message}`);
+        failed = true;
+      }
+    }
+    return failed ? 2 : 0;
   }
 
   const files = findPcbFiles(target);

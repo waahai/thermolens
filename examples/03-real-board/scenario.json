@@ -1,0 +1,13 @@
+{
+  "name": "官方示例板 · 两颗 0603 电阻发热（0.12W + 0.06W）",
+  "ambientC": 25,
+  "hTop": 12,
+  "hBot": 12,
+  "kFr4": 0.3,
+  "kCu": 390,
+  "parts": [
+    { "ref": "c69a4e4b47817181", "powerW": 0.12, "areaMm2": 1.6 },
+    { "ref": "b662f9aceeeee033", "powerW": 0.06, "areaMm2": 1.6 }
+  ],
+  "traces": []
+}

@@ -2,12 +2,14 @@
  * 从 .epcb2 的 PCB 文档里抽出热分析需要的板级模型：
  * 层栈、每层铜面积、走线/焊盘/铺铜、器件与网络。
  *
- * 单位约定：坐标与线宽 mil；LAYER_PHYS.thickness 是 0.1mm 单位。
+ * 单位约定：坐标与线宽 mil；LAYER_PHYS.thickness 规范写的是 0.1mm，
+ * 但真实文件里可能是 mil（见后面 thicknessScale 那段），解析时按整板厚度是否合理自动判。
  */
 import { readFileSync } from 'node:fs';
 import { parseRecordFile, type RawRecord } from './records.js';
 import { splitDocuments, pickDoc } from './docs.js';
 import {
+  MIL_TO_MM,
   complexPolygonArea,
   evenOddArea,
   decodeSubpath,
@@ -314,13 +316,36 @@ export function buildPcbModel(filePath: string): PcbModel {
     }
   }
 
-  // 合并 LAYER_PHYS：厚度是 0.1mm 单位
+  // 合并 LAYER_PHYS：规范里厚度是 0.1mm 单位（盘值 = mm × 10）。
+  // 但真实文件会骗人：官方 KiCad→eprj3 示例板里这一列写的其实是 mil
+  // （介质 59.449、铜箔 1.379、阻焊 0.394），按 0.1mm 读出来是 6.3mm 的板 + 0.138mm 铜，
+  // 按 mil 读是 1.58mm 板 + 0.035mm 铜（1oz），后者才对得上常见工艺。
+  // 所以这里按"读出来的整板厚度是否落在 0.4~3.2mm"来判单位，判不了就按规范走并告警。
+  const rawThickness = new Map<number, number>();
+  for (const [code, rec] of phys) {
+    const v = Number(rec.payload?.thickness);
+    if (Number.isFinite(v)) rawThickness.set(code, v);
+  }
+  let sumPer01mm = 0;
+  let sumPerMil = 0;
+  for (const v of rawThickness.values()) {
+    sumPer01mm += v / 10;
+    sumPerMil += v * MIL_TO_MM;
+  }
+  const plausible = (mm: number) => mm >= 0.4 && mm <= 3.2;
+  let thicknessScale = 1 / 10; // 规范：0.1mm
+  if (!plausible(sumPer01mm) && plausible(sumPerMil)) {
+    thicknessScale = MIL_TO_MM;
+    warnings.push(
+      `叠层厚度按规范读是 ${sumPer01mm.toFixed(2)}mm（不合理），按 mil 读是 ${sumPerMil.toFixed(2)}mm，` +
+        `本文件用的是 mil —— 已按 mil 处理，请在 README「解析坑」里留意`,
+    );
+  }
+
   for (const [code, rec] of phys) {
     const p = rec.payload ?? {};
     const info = layers.get(code);
-    const thicknessMm = Number.isFinite(Number(p.thickness))
-      ? Number(p.thickness) / 10
-      : null;
+    const thicknessMm = rawThickness.has(code) ? (rawThickness.get(code) as number) * thicknessScale : null;
     if (info) {
       info.thicknessMm = thicknessMm;
       info.material = p.material ?? null;
