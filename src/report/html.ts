@@ -458,11 +458,11 @@ const D = ${JSON.stringify(payload)};
     return m;
   };
   const MAT = {
-    mold: M(0x24272d, 0.62),        // 黑塑封 IC
+    mold: M(0x2b2f36, 0.54),        // 黑塑封 IC
     ceramic: M(0xa9855c, 0.74),     // 瓷介电容体
-    resistive: M(0x2b2d32, 0.66),   // 电阻体
+    resistive: M(0x3a3d45, 0.52),   // 电阻体
     metal: M(0x8f979f, 0.5, 0.35, 0.42), // 金属壳 / 屏蔽罩
-    tin: M(0xc8ced6, 0.3, 0.75, 0.4),    // 镀锡引脚、端头
+    tin: M(0xb6bdc6, 0.34, 0.7, 0.35),    // 镀锡引脚、端头
     gold: M(0xc79a44, 0.3, 0.72, 0.45),  // 金焊盘
     plastic: M(0xe3e6ea, 0.62),     // 白塑壳座子
     blackPlastic: M(0x1b1d21, 0.72),
@@ -495,10 +495,10 @@ const D = ${JSON.stringify(payload)};
   // 每种封装一个画法。约定：span 沿本地 X（引脚之间最长的那个方向），rowLen 沿 Z。
   function drawChip(g, span, row, hgt, p) {
     const isCap = /cap|电容/i.test(p.name || '');
-    box(g, span * 0.6, hgt, row * 0.88, isCap ? MAT.ceramic : MAT.resistive, 0, hgt / 2, 0);
+    box(g, span * 0.62, hgt, row * 0.88, isCap ? MAT.ceramic : MAT.resistive, 0, hgt / 2, 0);
     for (const s of [-1, 1]) {
-      box(g, span * 0.24, hgt * 0.98, row * 0.9, MAT.tin, s * span * 0.38, hgt / 2, 0);
-      box(g, span * 0.26, 0.02, row * 0.96, MAT.gold, s * span * 0.33, 0.012, 0);
+      box(g, span * 0.2, hgt * 0.9, row * 0.88, MAT.tin, s * span * 0.41, hgt * 0.45, 0);
+      box(g, span * 0.24, 0.02, row * 0.94, MAT.gold, s * span * 0.38, 0.012, 0);
     }
   }
 
@@ -644,7 +644,7 @@ const D = ${JSON.stringify(payload)};
       // 包络若是竖的（w<h），把内部几何转 90°，画法就永远按"span 沿 X"写
       const inner = new THREE.Group();
       inner.rotation.y = p.wMm >= p.hMm ? 0 : Math.PI / 2;
-      inner.position.set(-(p.oxMm || 0), 0, -(p.ozMm || 0));
+      inner.position.set(p.oxMm || 0, 0, p.ozMm || 0);
       g.add(inner);
 
       (DRAW[p.kind] || drawChip)(inner, span, rowLen, hgt, p);
@@ -652,7 +652,7 @@ const D = ${JSON.stringify(payload)};
       // 丝印外框：小器件才画，大件周围一圈线会像围栏
       if (span < 6) {
         const ex = span * 0.5 + span * 0.1, ez = rowLen * 0.5 + span * 0.1;
-        g.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([
+        inner.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([
           new THREE.Vector3(-ex, 0.014, -ez),
           new THREE.Vector3(ex, 0.014, -ez),
           new THREE.Vector3(ex, 0.014, ez),
@@ -700,10 +700,18 @@ const D = ${JSON.stringify(payload)};
       const y0 = edgeY(hp.tempC);
       const ring = new THREE.Mesh(
         new THREE.RingGeometry(u * 1.05, u * 1.55, 40),
-        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92, side: THREE.DoubleSide, depthTest: false })
+        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, side: THREE.DoubleSide })
       );
+      // 热点正好压在某颗器件上时，把环抬到那颗器件的顶面——不然环会被器件挡住看不见
+      let ry = y0;
+      for (const pp of (D.parts || [])) {
+        const halfW = Math.max(pp.wMm, pp.hMm) / 2, halfD = Math.min(pp.wMm, pp.hMm) / 2;
+        if (Math.abs(hp.xMm - pp.xMm) <= halfW + u * 0.4 && Math.abs(hp.yMm - pp.yMm) <= halfD + u * 0.4) {
+          ry = Math.max(ry, y0 + (pp.heightMm || 0));
+        }
+      }
       ring.rotation.x = -Math.PI / 2;
-      ring.position.set(cx, y0 + 0.004, cz);
+      ring.position.set(cx, ry + 0.004, cz);
       ring.renderOrder = 4;
       pins.add(ring);
       const geom = new THREE.BufferGeometry().setFromPoints([
