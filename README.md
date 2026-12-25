@@ -352,6 +352,7 @@ src/report/check.ts    一条命令七项自检
 src/report/advise.ts   IPC-2221 载流处置建议
 src/report/via.ts      散热过孔 what-if（收益上界，不假装能精确预测）
 src/report/html.ts     单文件离线 3D 热 CT
+src/report/parts.ts    器件包络测量 + 封装族分类（渲染端照着画）
 src/mcp/server.ts      MCP server（stdio JSON-RPC，四个工具）
 src/cli.ts             命令行入口
 skill/thermolens/      给 Agent 的技能包：四步流程 + 红线 + 故障对照 + 口径参考
@@ -359,6 +360,7 @@ test/                  解析解对账、能量账、复现性、面外口径、
 .mcp.json              给 Claude Code / Cursor 的接入样例
 vendor/three.min.js    three.js 0.147（MIT）离线副本，构建时内联
 examples/              三个可运行案例
+scripts/               演示视频逐帧渲染、器件画法回归试验板（parts-zoo）
 docs/                  README 配图
 ```
 
